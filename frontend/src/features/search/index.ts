@@ -1,5 +1,7 @@
 export { HeatingFields, type HeatingFieldsProps } from './HeatingFields'
-export { ResultEditedMark, ResultMetadata, ResultSceneLabel, ResultTags, isLibraryHit, type ResultMetadataProps } from './ResultMetadata'
+export {
+  ResultEditedMark, ResultMetadata, ResultSceneLabel, ResultStoredMark, ResultTags, isLibraryHit, type ResultMetadataProps,
+} from './ResultMetadata'
 export {
   SearchNeverEmpty,
   SearchNoMatch,

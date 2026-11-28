@@ -5,12 +5,13 @@ import { TasksPage } from '../pages/tasks'
 import { LibraryPage } from '../pages/library'
 import { categoryLabel, type CategoryTree } from '../entities/category'
 import { indexImage } from '../entities/image'
-import { sceneDisplayLabel, sceneError, writeMembership, type VectorSync } from '../entities/scene'
+import { sceneDisplayLabel, sceneError } from '../entities/scene'
 import { EmptyState, Metric, notify } from '../shared/ui'
 import { useCategoryTree } from '../features/category-picker'
 import { INITIAL_LIBRARY_FILTERS, type LibraryFilters } from '../features/library-filters'
 import {
   AnnotationForm,
+  applySceneSteps,
   emptyAnnotation,
   filledExtras,
   hasErrors,
@@ -18,11 +19,9 @@ import {
   toIndexFields,
   validateAnnotation,
   type ImportAnnotation,
-  type MembershipStep,
   type SceneCatalogView,
 } from '../features/index-upload'
-import { markScenePending, useSceneCatalog } from '../features/scene-catalog'
-import { beginSceneWrite, endSceneWrite } from '../features/scene-sync'
+import { useSceneCatalog } from '../features/scene-catalog'
 import './ManagementViews.css'
 
 export type ManagementView = 'library' | 'import' | 'tasks' | 'categories' | 'enums' | 'scenes' | 'models' | 'consistency'
@@ -58,43 +57,6 @@ const jobStatusText: Record<IndexJobStatus, string> = {
 }
 let nextDraftId = 0
 function draftId() { return `draft-${++nextDraftId}` }
-
-/** After a manual membership write: what its vector_sync means for this upload (pushed: nothing to say). */
-const VECTOR_SYNC_NOTE: Record<Exclude<VectorSync, 'pushed'>, string> = {
-  missing: '场景已保存，但这张图在当前向量库里没有向量。',
-  not_ready: '场景已保存；检索服务未就绪，检索要等同步后才能看到。',
-  failed: '场景已保存；更新检索索引失败，可到场景管理执行同步。',
-}
-
-/**
- * Write the scene choices of one stored image (manual include / exclude), one at a time.
- * Returns the image's scenes after the last successful write (null: none succeeded) and notes.
- */
-async function applySceneSteps(base: string, imageId: string, steps: readonly MembershipStep[], stillRunning: () => boolean) {
-  let scenes: string[] | null = null
-  const notes: string[] = []
-  for (const [index, step] of steps.entries()) {
-    if (!stillRunning()) {
-      notes.push(`入库已停止，以下场景调整没有写入：${steps.slice(index).map(item => item.name).join('、')}。`)
-      break
-    }
-    if (!beginSceneWrite()) {
-      notes.push('全量场景同步进行中，场景调整没有写入，可稍后在图库里调整。')
-      break
-    }
-    try {
-      const written = await writeMembership(base, imageId, step.sceneId, step.isMember)
-      scenes = written.scenes
-      if (written.syncRequired) markScenePending(base)
-      if (written.vectorSync && written.vectorSync !== 'pushed') notes.push(VECTOR_SYNC_NOTE[written.vectorSync])
-    } catch (cause) {
-      notes.push(`${step.isMember ? '纳入' : '排除'}「${step.name}」没有写入：${sceneError(cause)}`)
-    } finally {
-      endSceneWrite()
-    }
-  }
-  return { scenes, notes: [...new Set(notes)] }
-}
 
 /** 「牛排」 / 「未设类别」 for a card; the id when the tree does not have the node. */
 function categoryText(tree: CategoryTree | null, categoryId: number | null): string {

@@ -15,6 +15,7 @@ detail 规则：登记了公开信息的错误码包装的是内部失败（数�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +58,8 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "INDEX_UNKNOWN_SCENE": ErrorSpec(422),
     "INDEX_QDRANT_FAILED": ErrorSpec(502, "vector store write failed"),
     "INDEX_POSTGRES_FAILED": ErrorSpec(502, "metadata database error"),
+    # 按地址入库（POST /api/index/url）：给的地址一个图也没取到
+    "INDEX_SOURCE_UNAVAILABLE": ErrorSpec(502),
     # -- 检索：搜索
     "SEARCH_BAD_IMAGE": ErrorSpec(422),
     "SEARCH_UNKNOWN_SCENE": ErrorSpec(422),
@@ -114,6 +117,7 @@ class AppError(Exception):
         *,
         http_status: int | None = None,
         show_text: str | None = None,
+        errors: list[dict[str, Any]] | None = None,
     ) -> None:
         super().__init__(detail)
         spec = ERROR_CODES.get(code)
@@ -122,6 +126,8 @@ class AppError(Exception):
         self.http_status = int(http_status if http_status is not None else (spec.http_status if spec else 500))
         # 只写日志的额外上下文；不会出现在给客户端的错误结构里
         self.show_text = show_text or ""
+        # 给客户端的逐项原因，放在错误结构的 errors 里（只用于 detail 能给客户端看的错误码）
+        self.errors = errors
 
     @property
     def status_code(self) -> int:
@@ -238,6 +244,14 @@ def index_qdrant_failed(detail: str) -> AppError:
 def index_postgres_failed(detail: str) -> AppError:
     """元数据库写入或连接失败（入库、删除、场景、启动）。"""
     return AppError("INDEX_POSTGRES_FAILED", detail)
+
+
+def index_source_unavailable(detail: str, *, attempts: list[dict[str, Any]] | None = None) -> AppError:
+    """按地址入库：每个地址都没取到能用的图片（下载失败、超时、超过大小、不是图片）。
+
+    detail 逐个列出原因；attempts（每个地址的 {url, error, detail}）放在错误结构的 errors 里。
+    """
+    return AppError("INDEX_SOURCE_UNAVAILABLE", detail, errors=attempts)
 
 
 # -- 检索：搜索 ------------------------------------------------------------------

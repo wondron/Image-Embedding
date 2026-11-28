@@ -113,11 +113,12 @@ FOOD_STATE = "food_state"  # image_foods.food_state：食物状态（生 / 熟 /
 FOOD_PROCESSING = "food_processing"  # image_foods.food_processing：加工状态（切片 / 切块 / 整个……），可为空
 
 DEFAULT_SOURCE_TYPE = "user_upload"  # 请求没给来源时
+EXTERNAL_SOURCE_TYPE = "external"  # 按地址入库（现网搜索结果，POST /api/index/url）没给来源时
 DEFAULT_LICENSE = "unknown"  # 请求没给许可时
 
 # 枚举名 -> 代码直接用到的取值（文件里不能删）
 EDITABLE_ENUMS: dict[str, frozenset[str]] = {
-    SOURCE_TYPE: frozenset({DEFAULT_SOURCE_TYPE}),
+    SOURCE_TYPE: frozenset({DEFAULT_SOURCE_TYPE, EXTERNAL_SOURCE_TYPE}),
     LICENSE: frozenset({DEFAULT_LICENSE}),
     FOOD_STATE: frozenset(),
     FOOD_PROCESSING: frozenset(),

@@ -321,6 +321,56 @@ export interface IndexResponseWire {
   failed: IndexFailureWire[]
 }
 
+// -- POST /api/index/url (按图片地址入库：现网搜索结果) ------------------------------------
+
+/** schemas/retrieval.py IndexUrlRequest: the annotation fields are those of the JSON index body. */
+export interface IndexUrlRequestWire {
+  /** One image's addresses, tried in order: the original, then the thumbnails from large to small (1–10). */
+  urls: string[]
+  /** The name 入库任务 shows (the result's title); omitted: the first URL. */
+  filename?: string
+  /** jpg (default): stored as JPEG; original: JPEG / PNG / WebP / GIF kept as downloaded. */
+  image_format?: 'jpg' | 'original'
+  category?: string
+  label_status?: 'auto' | 'verified'
+  tags?: string[]
+  description?: string
+  /** Omitted: external (外部图搜). */
+  source_type?: string
+  license?: string
+  food_state?: string
+  food_processing?: string
+  food_count?: number
+  total_mass_g?: number
+  water_mass_g?: number
+  main_ingredient_mass_g?: number
+}
+
+/** schemas/retrieval.py IndexUrlSource: which address the stored image came from. */
+export interface IndexUrlSourceWire {
+  url: string
+  /** Position in the request's urls; 0 is the first (the original). */
+  index: number
+  /** As downloaded, e.g. image/webp. */
+  media_type: string
+  /** true: re-encoded as JPEG before it was stored. */
+  converted: boolean
+}
+
+/** schemas/retrieval.py IndexUrlAttempt: an address before the one used that gave no image. */
+export interface IndexUrlAttemptWire {
+  url: string
+  /** e.g. DOWNLOAD_FAILED, DOWNLOAD_TIMEOUT, FILE_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE. */
+  error: string
+  detail: string
+}
+
+/** schemas/retrieval.py IndexUrlResponse: `indexed` has the one image; `failed` is always empty. */
+export interface IndexUrlResponseWire extends IndexResponseWire {
+  source: IndexUrlSourceWire
+  attempts: IndexUrlAttemptWire[]
+}
+
 // -- POST /api/search/global/* (现网 Global · FlyB; hits are §6.1.1 cards) ----------
 
 /**

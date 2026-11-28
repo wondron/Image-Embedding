@@ -17,7 +17,8 @@ class ErrorResponse(BaseModel):
     error: str
     detail: str
     trace_id: str
-    errors: list[dict[str, Any]] | None = None  # 字段级的列表，只用于 VALIDATION_ERROR
+    # 逐项原因：VALIDATION_ERROR 是字段级的列表；INDEX_SOURCE_UNAVAILABLE 是每个地址的 {url, error, detail}
+    errors: list[dict[str, Any]] | None = None
 
 
 # OpenAPI：接口可能返回的错误状态码，都是 ErrorResponse。

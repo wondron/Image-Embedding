@@ -12,6 +12,7 @@ payload 快照、暂存它的 embedding 台账、upsert 到 Qdrant，然后提�
 任务中心：execute_batch / execute_file 处理完每个文件后立刻写一行 index_tasks
 （成功时带图片 id，失败时带错误码和可以给客户端看的 detail）。尽力而为：
 写不了的记录只写日志，入库结果照常有效。execute_one 不记录任何东西（它就是入库本身）。
+record_failure 给没有走到入库的请求记一行失败（按地址入库时一个地址都没取到图）。
 """
 
 from __future__ import annotations
@@ -322,6 +323,15 @@ class IndexImageUseCase:
             raise
         self._record(_success_record(item, out, started, trace_id))
         return out
+
+    def record_failure(
+        self, label: str, exc: Exception, *, started: float, trace_id: str | None = None
+    ) -> None:
+        """没有走到入库的一次请求（按地址入库时每个地址都没取到图）：像失败的文件一样记一行 index_tasks。
+
+        started 是 time.perf_counter() 的读数。尽力而为，和 execute_file 的记录一样。
+        """
+        self._record(_failure_record(_failure(label, exc), started, trace_id))
 
     def _index_item(self, item: dict[str, Any]) -> dict[str, Any]:
         return self.execute_one(

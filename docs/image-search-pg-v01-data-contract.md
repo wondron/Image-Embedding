@@ -452,6 +452,7 @@ CREATE EXTENSION IF NOT EXISTS ltree;
 | **Index** `POST /api/index` | 本地 path 入库、scenes JSON、BIGINT id | 收字节或可拉 URL → 算 sha256/uuid → 写 S3 → 写 `images` → embed → upsert **current** collection；场景经规则/`image_scenes`；**无 path**。**2026-11-11**：multipart / JSON 另可传 `label_status`（`auto`/`verified`，要有类别）、`source_type`、`license`（取值见 `/api/enums`，不传为 `user_upload` / `unknown`）；`indexed[].created` 为 `false` 表示相同图片此前已入库、沿用首次的标注 |
 | **Search** `POST /api/search` | `scene` 默认 `normal`；拒识；仅 normal 空→FlyB | `scene` 改为默认 **`general`**（A5）；按 payload `scenes` 过滤；场景标签投票；`outputs_heating` 附加字段；**`score_threshold` 沿用 MVP（A6）**；自建空 → **`source=empty`**；**FlyB 编排 OUT OF SCOPE（A4 / M0）** |
 | **业务搜图** `POST /api/search/auto/file`、`POST /api/search/auto/url`（**2026-11-13 新增**） | 无 | 给业务方的统一入口：自建库优先，自建库没有达到阈值的结果且请求 `global_fallback=true` 时用现网 Global 兜底；`top_k`（1–20）对两个通道都生效；结果卡同 §6.1.1，`source` 为 `self` / `global` / `empty`，`fallback.status` 说明兜底情况；Global 失败不让请求失败。原 `/api/search`、`/api/search/global/*` 不变。**2026-11-16**：配置 `RECIPE_DETECT_CONFIG.enabled` 开启时并行调用菜谱识别，菜名作为一条 `source=recipe` 的结果卡并入 `items`，`source` 增加 `recipe`，每条结果卡带自己的 `source`。**同日响应格式调整**：顶层不再有 `source`、`outputs_heating`，来源只在每条结果卡的 `source`（`self` / `recipe` / `global`）上，自建库结果卡的 `details.outputs_heating` 说明是否带加热信息。**2026-11-19**：先用整图查自建库，有结果直接返回（不再附菜谱识别的结果卡）；同时启动区域搜索（GroundingDINO 检测 → 按框裁剪 → 逐个区域查自建库，`AUTO_SEARCH_REGION_CONFIG`），整图没有结果时返回区域搜索的结果和菜谱识别的结果卡。见 §6.6 |
+| **按地址入库** `POST /api/index/url`（**2026-11-27 新增**） | 无 | 现网搜索结果直接入库：同一张图的地址（原图在前，缩略图从大到小）按顺序下载，第一张取到的默认存成 JPEG 再普通入库，`source_type` 默认 `external`；都取不到时 `INDEX_SOURCE_UNAVAILABLE` 502。见 §6.10 |
 | **多图搜索** `POST /api/search/batch/files`、`POST /api/search/batch/urls`（**2026-11-15 新增**） | 无 | 一次请求 1–30 张查询图，每张各自查自建库（服务端同时处理最多 5 张），整批共用 `scene`、`top_k`（1–50）、`score_threshold`；`results[]` 每张图一项（顺序同请求）：`ok=true` 时是它的结果卡（同 `POST /api/search`），`ok=false` 时是这张图的错误码和说明，不影响其他图片；共用参数不合法、或所有图片都因同一个服务故障失败时整个请求失败。不调用 Global。见 §6.7 |
 | **配置导入** `POST /api/categories/import`、`POST /api/scenes/import`（**2026-11-15 新增**） | 无 | 上传类别树 / 场景配置文件（页面下载的 JSON，或 `GET /api/categories`、`GET /api/scenes` 的响应体，可编辑、可只留要改的部分）：按编码 upsert，逐项走现有管理用例；`dry_run` 默认 `true` 只预览，`false` 才写入；类别不移动、不改编码、不删除；场景 `prune=true` 时删除文件里没列出的规则和场景类别，场景本身不删；响应是逐项报告（`summary` + `rows` + `not_in_file`）。见 §6.8 |
 | **List** `GET /api/images` | 分页、scene、title/category、仅 active | 无 soft-status：未删即在库；scene 成员过滤；返回 `original_url`/`thumb_url`、类别树字段、场景 codes；category 改 ID/code。**2026-11-11**：新增 `category_id`（正整数，这个类别及其所有下级类别，ltree 子树；未标注的图片不匹配）和 `label_status`（`unlabeled`/`auto`/`verified`，非法值 422）筛选；原 `category`（编码 / 名称 / ID，只匹配一个类别）保留 |
@@ -1452,6 +1453,73 @@ curl -X POST "http://<host>:8320/api/scenes/import?dry_run=false&prune=false" -H
 
 **部署**：没有数据库迁移；需要重启包含新路由的后端。`files` 对每张图发两次 HEAD，一万张图约几十秒；`content` 会把每张原图下载一次，图多时很慢。对象存储的密钥需要 HeadObject、GetObject，列多余文件还要 ListBucket。
 
+## 6.10 按图片地址入库：现网搜索结果直接入库（2026-11-27 · 本地实现）
+
+现网 Global 的结果（含业务搜图的 Global 兜底）存进自建库：前端把同一张图的地址按顺序发给后端，后端取第一张能用的，存成 JPEG 后走普通入库（S3 + PG + 当前 collection）。代码：取哪个地址、存成什么格式 `app/services/retrieval/index_url.py`，转码 `storage_upload.to_jpeg`，HTTP `app/api/services/retrieval.py` `index_from_urls`，wire `app/schemas/retrieval.py` `IndexUrlRequest` / `IndexUrlResponse`；前端 `frontend/src/features/result-import`。
+
+### 6.10.1 请求 `POST /api/index/url`（JSON）
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `urls` | 是 | 同一张图的地址，1–10 个（每个最长 8192 字符），按顺序尝试：原图在前，缩略图按尺寸从大到小——前端 `getImageSources`：`original_url`，再 `details.images[]` 的 large → medium → small → 其他尺寸（如 tiny）；与后端 `app.utils.image.iter_image_urls` 同序 |
+| `filename` | 否 | 入库记录（`index_tasks.filename`）显示的名字，最长 255；不传为第一个地址。前端传结果标题 |
+| `image_format` | 否 | `jpg`（默认）：已是 JPEG 的字节原样存，其他格式转成 JPEG；`original`：JPEG / PNG / WebP / GIF 原样存，存储 key 没有扩展名的格式（BMP、AVIF 等）仍转成 JPEG。前端不传 |
+| `category`、`label_status`、`tags`、`description`、`license`、六个食物字段、`scene` / `scenes` | 否 | 同 JSON 入库（§3.1；共用 `IndexAnnotationFields`）；食物数量是严格的整数 |
+| `source_type` | 否 | 默认 **`external`**（外部图搜）。`external` 因此列入代码直接用到的取值（`app.core.enums.EDITABLE_ENUMS`），不能从 `enums.yaml` 删除 |
+
+### 6.10.2 流程
+
+1. 检索栈未就绪：`NOT_READY` 503，什么都不下载。
+2. 逐个下载：和按 URL 搜图同一个下载器（`app.clients.public_image.fetch_image`：只允许公网地址、端口 80/443、最大 15 MB、内容校验为图片）。每个地址最多 15 秒（`DEFAULT_TIME_OUT`），一个请求所有地址合计最多 60 秒，用完后剩下的地址记为「没有尝试」。下载失败、超时、超过大小、不是图片、转码失败，都换下一个。
+3. 转码（默认 `jpg`）：按 EXIF 方向转正，透明处铺白底（直接丢 alpha 会变黑），动图取第一帧，保留 ICC 配置，quality 95；同样的输入得到同样的字节。
+4. 入库：同 `POST /api/index/file`（`execute_file`；下载在向量写入闸门之外，只有入库在闸门里）。图片 id 是存下来的字节（JPEG）的 SHA-256，同一张图再入库得到同一个 id（`created=false`，沿用首次的标注）。原图 key `original/{shard}/{id}.jpg`，上传带 `Content-Type: image/jpeg`；缩略图照旧（512px WebP）。成功、失败都记一行 `index_tasks`。
+5. 每个地址都没取到：记一行失败的 `index_tasks`（`error_code=INDEX_SOURCE_UNAVAILABLE`），返回 502。
+
+**顺带（所有入库）**：原图上传时按文件头设 `Content-Type`（JPEG / PNG / WebP / GIF；认不出的格式如 BMP 不设，和以前一样），浏览器打开 `original_url` 直接显示。
+
+### 6.10.3 响应与错误
+
+同 `IndexResponse`（`indexed` 一项，`failed` 总是空），另有：
+
+- `source`：`{url, index, media_type, converted}`——用上的地址（规范化后）、它在 `urls` 里的位置（0 一般是原图）、下载到的格式、是否转成了 JPEG。
+- `attempts`：`[{url, error, detail}]`——在它之前没取到图的地址，按请求顺序。
+
+| 错误码 | HTTP | 说明 |
+|---|---|---|
+| `INDEX_SOURCE_UNAVAILABLE`（新） | 502 | 每个地址都没取到图。`detail` 逐个列出（`#1 DOWNLOAD_FAILED: …`），`errors` 是每个地址的 `{url, error, detail}`。错误结构的 `errors` 从这一版起也用于 `AppError` 自带的逐项原因；内部错误码（公开信息固定的那些）从不带 |
+| `VALIDATION_ERROR` | 422 | `urls` 为空、超过 10 个、有空串，`image_format` 不认识，食物数量不是整数等（字段级 `errors`） |
+| `NOT_READY` | 503 | 检索栈未就绪 |
+| 入库本身的错误 | — | 同 `/api/index/file`（`INDEX_UNKNOWN_SCENE`、`INDEX_QDRANT_FAILED`、`INDEX_POSTGRES_FAILED` 等） |
+
+### 6.10.4 示例
+
+```json
+POST /api/index/url
+{"urls": ["https://p3-search.example/pumpkin", "https://p11.example/pumpkin~896x896.jpeg", "https://p11.example/pumpkin~448x448.jpeg"],
+ "filename": "永佳 青贝贝南瓜 400g", "category": "ingredient.vegetable.pumpkin", "label_status": "verified", "tags": ["南瓜"]}
+
+200
+{"ok": true, "trace_id": "…", "failed": [],
+ "indexed": [{"id": "…", "filename": "永佳 青贝贝南瓜 400g", "original_url": "https://…/original/3f/….jpg", "thumb_url": "https://…/thumb/3f/….webp",
+              "category_id": 3, "scenes": ["general"], "label_status": "verified", "width": 896, "height": 896, "created": true, "…": "…"}],
+ "source": {"url": "https://p11.example/pumpkin~896x896.jpeg", "index": 1, "media_type": "image/jpeg", "converted": false},
+ "attempts": [{"url": "https://p3-search.example/pumpkin", "error": "DOWNLOAD_FAILED", "detail": "Image download failed (upstream HTTP 403)."}]}
+
+502
+{"ok": false, "error": "INDEX_SOURCE_UNAVAILABLE", "trace_id": "…",
+ "detail": "none of the 2 image URLs gave a usable image; #1 DOWNLOAD_TIMEOUT: The image download timed out. | #2 UNSUPPORTED_MEDIA_TYPE: The remote file is not a valid supported image.",
+ "errors": [{"url": "https://p3-search.example/pumpkin", "error": "DOWNLOAD_TIMEOUT", "detail": "The image download timed out."},
+            {"url": "https://p11.example/pumpkin~896x896.jpeg", "error": "UNSUPPORTED_MEDIA_TYPE", "detail": "The remote file is not a valid supported image."}]}
+```
+
+### 6.10.5 前端
+
+图搜图里，现网 Global 的结果和业务搜图的 Global 兜底结果（不是图库里的图片、有安全的图片地址）可以入库：卡片标题行的上传按钮、列表视图的「入库」、详情的「入库并标注」在详情弹窗里打开标注表单（与「上传与导入」同一个 `AnnotationForm`；来源默认 `external`，单张默认「已核验」），和规则不同的场景勾选在入库后写成人工纳入 / 排除（`PUT /api/images/{id}/scene-memberships/{scene_id}`，同 §6.2）。勾选多张后「入库所选」用同一份标注逐张请求（默认「自动标注」），可取消、可「仅重试失败」，跑完清空勾选。入库后卡片和表格行标「已入库」，详情显示用的是原图还是缩略图、是否转成 JPEG 和图片 ID，「编辑标注」打开图库的图片编辑（§6.3）。这些标记按搜索响应保存（批量搜索每张查询图各自一份），重新搜索后清空。
+
+`external_candidates`（§2.12、§6.1.3）的暂存审核队列不在本刀：在详情里看过再入库，相当于人工 accept 后直接按 `source_type=external` 普通入库，不写候选表、不传 `staging/`。
+
+**部署**：没有数据库迁移；需要重启后端（新路由）。`enums.yaml` 的 `source_type` 必须保留 `external`（仓库自带的文件一直有；单独挂载的文件要确认，否则枚举文件校验失败）。
+
 
 ## 7. 明确不作本刀范围（含 M0 OUT OF SCOPE）
 
@@ -1503,6 +1571,7 @@ curl -X POST "http://<host>:8320/api/scenes/import?dry_run=false&prune=false" -H
 
 | 日期 | 说明 |
 |---|---|
+| 2026-11-27 | **现网搜索结果直接入库 §6.10（本地实现）**（无表结构变化、无新迁移）：新增 `POST /api/index/url`：同一张图的地址按顺序尝试（原图在前，缩略图从大到小），第一张取到的默认存成 JPEG（`image_format=jpg`；已是 JPEG 的原样存）再走普通入库，`source_type` 默认 `external`（列入代码必需的取值）；响应另带 `source`、`attempts`；都取不到时新错误码 `INDEX_SOURCE_UNAVAILABLE` 502，错误结构的 `errors` 列出每个地址的原因（`AppError` 可带逐项原因，内部错误码不带），并记一行失败的入库记录。所有入库的原图上传时按文件头带 `Content-Type`。前端：现网结果卡片 / 列表 / 详情的「入库并标注」、「入库所选」，入库后标「已入库」并可编辑标注；「上传与导入」的场景调整写入抽到 `features/index-upload/sceneWrites.ts` 共用 |
 | 2026-11-26 | **数据核对 §6.9（本地实现）**：新增 `GET /api/consistency`、`POST /api/consistency/check`、`/check/stop`：后台只读核对 PG ↔ 每个在用版本的 Qdrant collection（缺失、丢失、无记录、payload 不一致或待补推、多余的点、和当前版本的差别、编码器抽查、collection 结构）、PG ↔ 对象存储（原图 / 缩略图是否还在、可选 SHA-256、多余文件），报告本进程实际连着的 PG / Qdrant / 对象存储；新错误码 `CONSISTENCY_CHECK_RUNNING` 409；前端「数据核对」页 |
 | 2026-11-15 | **多图搜索 §6.7、配置的下载与上传 §6.8（本地实现，已做自动化与真实环境联调）**：新增 `POST /api/search/batch/files`、`/urls`（一次请求 1–30 张查询图查自建库，逐张给结果或错误；`SearchImageUseCase.check` 先校验整批共用的场景 / `top_k` / 阈值）；新增 `POST /api/categories/import`、`POST /api/scenes/import`（按编码 upsert，`dry_run` 默认 `true`，逐项报告；类别不移动 / 不改编码 / 不删除，场景可 `prune` 规则和场景类别）。前端：批量搜索按所选目标搜索（自建库走多图搜索接口，默认目标为自建库）；「食材管理」下载类别树改为对话框（JSON 数据文件 + 文字 / SVG / PNG 拓扑图 + ZIP）并新增「上传类别树」；「场景管理」新增「下载配置」「上传配置」；类别树导出文件新增 `kind: "category_tree"`。同时调整搜索结果卡和图库卡片布局；严格校验显式文件元数据，修复同图分数浮点微超 1 的显示。测试对象已清理，URL fake-IP 配置条件与 Global 上游超时详见[验收记录](image-search-batch-config-verification-2026-11-15.md) |
 | 2026-11-11 | **可选 OSS 对象键前缀 `key_prefix` 本地实现（America/Denver）**：按共享规格落地 `IMAGE_STORAGE_CONFIG.key_prefix`；空则键与现网一致，非空规范化后前缀于相对键。启动期非法值 `ValueError`。S3 与 mock 共用 `storage_keys`。已落盘 URL/对象不迁移；读删/reembed 走存库 URL。不改 FE、不加签名 URL、不改业务 DB、不迁移。`config.yaml` 仅补注释式示例，未把本地调试配置改为生产 OSS。实现核对单测不是验收；独立测试按共享规格 §8。未 commit。 |

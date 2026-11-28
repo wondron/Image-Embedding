@@ -30,6 +30,7 @@ __all__ = (
     "THUMB_EXT",
     "THUMB_LONG_EDGE",
     "apply_key_prefix",
+    "content_type_for_ext",
     "different_objects",
     "guess_ext_from_bytes_header",
     "guess_ext_from_content_type",
@@ -38,6 +39,7 @@ __all__ = (
     "public_url",
     "relative_key",
     "shard_dir",
+    "sniff_ext",
     "staging_key",
     "thumb_key",
 )
@@ -146,7 +148,8 @@ def guess_ext_from_content_type(content_type: str | None) -> str:
     return mapping.get(ct, "jpg")
 
 
-def guess_ext_from_bytes_header(data: bytes) -> str:
+def sniff_ext(data: bytes) -> str | None:
+    """按文件头认出的扩展名（jpg / png / webp / gif）；其他格式为 None。"""
     if data[:3] == b"\xff\xd8\xff":
         return "jpg"
     if data[:8] == b"\x89PNG\r\n\x1a\n":
@@ -155,4 +158,16 @@ def guess_ext_from_bytes_header(data: bytes) -> str:
         return "webp"
     if data[:6] in (b"GIF87a", b"GIF89a"):
         return "gif"
-    return "jpg"
+    return None
+
+
+def guess_ext_from_bytes_header(data: bytes) -> str:
+    return sniff_ext(data) or "jpg"
+
+
+_CONTENT_TYPES = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp", "gif": "image/gif"}
+
+
+def content_type_for_ext(ext: str | None) -> str | None:
+    """对象的 Content-Type（jpg -> image/jpeg）；不认识的扩展名为 None（存储端不设）。"""
+    return _CONTENT_TYPES.get((ext or "").strip().lower().lstrip("."))

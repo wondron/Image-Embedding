@@ -2,7 +2,8 @@
 
     {"ok": false, "error": "<CODE>", "detail": "<message>", "trace_id": "<id>"}
 
-请求校验失败时另有 "errors"（字段级的列表）。接口抛出 app.core.errors.AppError；
+请求校验失败时另有 "errors"（字段级的列表）；AppError 自带的逐项原因（如按地址入库时每个地址
+没取到图的原因）也放在 "errors" 里。接口抛出 app.core.errors.AppError；
 没有任何地方手工拼错误 JSON。
 
 客户端看到的和日志保留的（app.core.errors.client_detail）：
@@ -62,7 +63,9 @@ def app_error_response(request: Request, exc: AppError) -> JSONResponse:
         level = logging.WARNING if exc.http_status >= 500 else logging.INFO
         logger.log(level, "%s %s -> %d %s: %s | trace_id=%s%s", request.method, request.url.path,
                    exc.http_status, exc.code, exc.detail, trace_id, show)
-    return error_response(request, exc.code, client_detail(exc), exc.http_status)
+    # 逐项原因只跟着 detail 能给客户端看的错误码出去
+    errors = None if is_internal(exc) else exc.errors
+    return error_response(request, exc.code, client_detail(exc), exc.http_status, errors=errors)
 
 
 def unexpected_error_response(request: Request, exc: BaseException) -> JSONResponse:

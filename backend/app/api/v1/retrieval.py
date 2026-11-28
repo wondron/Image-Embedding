@@ -13,7 +13,16 @@ from fastapi.responses import JSONResponse
 
 from app.api.services import retrieval as retrieval_service
 from app.bootstrap.state import get_application_state
-from app.schemas.retrieval import IndexResponse, ListImagesResponse, SearchResponse
+from app.core.config.constant import DEFAULT_TIME_OUT
+from app.schemas.common import ErrorResponse
+from app.schemas.retrieval import (
+    IndexResponse,
+    IndexUrlRequest,
+    IndexUrlResponse,
+    ListImagesResponse,
+    SearchResponse,
+)
+from app.services.retrieval.index_url import DOWNLOAD_BUDGET_S, MAX_INDEX_URLS
 
 router = APIRouter(prefix="/api", tags=["retrieval"])
 
@@ -45,6 +54,28 @@ async def index_image_file(
     file: UploadFile = File(..., description="待入库的单张图像文件"),
 ) -> Any:
     return await retrieval_service.index_from_upload(get_application_state(request), request, file)
+
+
+@router.post(
+    "/index/url",
+    response_model=IndexUrlResponse,
+    summary="按图片地址入库（现网搜索结果）",
+    description=(
+        f"JSON：urls 是同一张图的地址（1～{MAX_INDEX_URLS} 个），按顺序尝试——原图在前，缩略图按尺寸从大到小；"
+        "下载失败、超时、超过大小、不是图片或解码不了就试下一个，第一张取到的图入库。"
+        f"每个地址最多等 {DEFAULT_TIME_OUT:g} 秒，一个请求的下载加起来最多 {DOWNLOAD_BUDGET_S:g} 秒。"
+        "下载规则同按 URL 搜图（只允许公网地址、端口 80/443）。"
+        "原图默认存成 JPEG（image_format=jpg：已是 JPEG 的原样存，其他格式转成 JPEG；original：JPEG / PNG / WebP / GIF 原样存）。"
+        "标注字段同 JSON 入库（category、label_status、tags、description、六个食物字段、license），"
+        "source_type 默认 external（外部图搜）。入库记录 filename 为请求的 filename（不传时为第一个地址）。"
+        "响应同 POST /api/index，另带 source（用上的地址、位置、下载到的格式、是否转成 JPEG）和 attempts（之前没取到图的地址）；"
+        "indexed[].created=false 表示同样的字节此前已入库，沿用首次的标注。"
+        "每个地址都没取到图：INDEX_SOURCE_UNAVAILABLE（502），detail 逐个列出原因，并记一行失败的入库记录。"
+    ),
+    responses={502: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+async def index_image_url(request: Request, body: IndexUrlRequest) -> Any:
+    return await retrieval_service.index_from_urls(get_application_state(request), request, body)
 
 
 @router.post(

@@ -168,6 +168,10 @@ main { flex: 1; min-height: 0; width: 100%; max-width: none; padding: 14px; marg
 .result-heading-row dd { display: flex; align-items: center; gap: 6px; }
 .result-heading-row .download-button { flex-shrink: 0; width: 26px; height: 26px; margin: -2px -5px -2px 0; border: 0; border-radius: 5px; }
 .result-heading-row .download-button:hover:not(:disabled) { background: #eef3fb; color: var(--primary); }
+/* 现网 results: 「入库并标注」 next to the download button (green once stored) */
+.result-heading-row .import-button { flex-shrink: 0; width: 26px; height: 26px; margin: -2px 0; border: 0; border-radius: 5px; }
+.result-heading-row .import-button:hover:not(:disabled) { background: #eef3fb; color: var(--primary); }
+.result-heading-row .import-button.is-stored:hover:not(:disabled) { background: #eaf5ee; color: #2f7d4a; }
 .result-labels:not(:last-child) { margin-bottom: 9px; }
 .result-site { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #667386; }
 .result-card h3 button { display: block; width: 100%; padding: 0; text-align: left; background: transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -183,12 +187,17 @@ main { flex: 1; min-height: 0; width: 100%; max-width: none; padding: 14px; marg
 /* The annotation was changed after the search (from the result's detail): the card shows what is saved */
 .result-edited { display: inline-flex; flex-shrink: 0; align-items: center; padding: 0 7px; border: 1px solid #f1d7a3; border-radius: 999px; background: #fff7e8; color: #925f00; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; }
 .result-table th > .result-edited { margin-top: 4px; }
+/* A 现网 result stored in the library after the search (features/result-import) */
+.result-stored { display: inline-flex; flex-shrink: 0; align-items: center; padding: 0 7px; border: 1px solid #cfe8d8; border-radius: 999px; background: #eaf5ee; color: #2f7d4a; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+.result-table th > .result-stored { margin-top: 4px; margin-left: 4px; }
 .result-card-meta { display: flex; align-items: center; gap: 6px; margin-top: auto; padding-top: 7px; border-top: 1px solid #f0f2f5; font-size: 12px; color: #6b7280; }
 .result-card-meta>span { min-width: 0; overflow-wrap: anywhere; }
 /* 批量搜索: the target's parameters sit above the queue, inside the panel's gutter */
 .query-batch-controls { padding: 0 12px; }
 .query-batch-controls > .query-scene-score { margin: 2px 0 0; }
 .download-button { width: 31px; height: 31px; border: 1px solid #dce5f1; color: #6d8cb7; }
+.import-button { width: 31px; height: 31px; border: 1px solid #dce5f1; color: #6d8cb7; }
+.import-button.is-stored { border-color: #cfe8d8; color: #2f7d4a; }
 .image-unavailable { height: 100%; min-height: 60px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; font-size: 13px; background: #f4f6f9; color: #a1aec2; }
 .results-footer { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border-top: 1px solid var(--border); background: rgba(255,255,255,.92); color: #374151; font-size: 14px; min-height: 44px; }
 .results-footer small { font-size: 12px; }
@@ -279,6 +288,9 @@ main { flex: 1; min-height: 0; width: 100%; max-width: none; padding: 14px; marg
 .result-checkbox { width: 17px; height: 17px; margin: 0; accent-color: var(--primary); cursor: pointer; flex-shrink: 0; }
 .selection-count { color: #718198; font-size: 12px; white-space: nowrap; }
 .bulk-download-button { flex-shrink: 0; margin-left: auto; min-height: 28px; padding: 3px 8px; font-size: 12px; white-space: nowrap; }
+/* 现网 results: 「入库所选」 sits right before 「批量下载」, the two kept together at the end */
+.bulk-import-button { flex-shrink: 0; margin-left: auto; min-height: 28px; padding: 3px 8px; font-size: 12px; white-space: nowrap; }
+.bulk-import-button + .bulk-download-button { margin-left: 0; }
 .result-card { position: relative; }
 .result-card.result-selected { border-color: #6d99d5; box-shadow: 0 0 0 1px #b6ccec; }
 .image-select { position: absolute; z-index: 2; top: 8px; right: 8px; display: grid; place-items: center; padding: 5px; background: #fffffff2; border: 1px solid #dfe7f2; border-radius: 5px; }

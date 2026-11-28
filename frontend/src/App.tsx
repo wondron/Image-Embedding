@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Layers3, ArrowDownToLine, ArrowLeft, ArrowRight, Check, ChefHat,
-  CircleHelp, Cpu, Database, FolderOpen, ImageIcon, Images, LayoutGrid, List, Link2, PanelLeftClose, PanelLeftOpen,
+  Layers3, ArrowDownToLine, ArrowLeft, ArrowRight, Check, CheckCircle2, ChefHat,
+  CircleHelp, CloudUpload, Cpu, Database, FolderOpen, ImageIcon, Images, LayoutGrid, List, Link2, PanelLeftClose, PanelLeftOpen,
   ListFilter, ListTree, LoaderCircle, Menu, ScanLine, Search, Settings2, ShieldCheck, SlidersHorizontal,
   Tags, Upload, UploadCloud, Workflow, Wrench, X,
 } from 'lucide-react'
@@ -24,8 +24,12 @@ import { SceneConfigPage } from './pages/scenes/SceneConfigPage'
 import { useCategoryTree } from './features/category-picker'
 import {
   NO_RESULT_EDITS, ResultDetailDialog, applyResultEdits, isEditableResult, savedAnnotation, savedSceneLabel, withDeleted, withSaved,
-  type ResultEdits,
+  type ResultDetailMode, type ResultEdits,
 } from './features/search-detail'
+import {
+  NO_RESULT_IMPORTS, ResultImportDialog, importableResults, isImportableResult, withStoredImage,
+  type ResultImport, type ResultImports,
+} from './features/result-import'
 import {
   AUTO_TOP_K_DEFAULT, AUTO_TOP_K_MAX, AUTO_TOP_K_MIN,
   SourceBadge, getThumbnailSources, hasImage, searchAutoImages, searchGlobalImages, searchLocalImages,
@@ -41,7 +45,7 @@ import {
   clampScoreThreshold,
 } from './features/score-threshold'
 import {
-  HeatingFields, ImageUnavailable, RecipeMark, ResultEditedMark, ResultMetadata, ResultSceneLabel, ResultTags,
+  HeatingFields, ImageUnavailable, RecipeMark, ResultEditedMark, ResultMetadata, ResultSceneLabel, ResultStoredMark, ResultTags,
   SearchNeverEmpty, SearchNoMatch, SearchFilteredEmpty, isLibraryHit,
 } from './features/search'
 import { SearchNumControl, SEARCH_NUM_DEFAULT, type CountRange } from './features/search-num'
@@ -110,6 +114,29 @@ function ResultThumbnail({ item, className = '' }: { item: SearchImage; classNam
     : <ImageUnavailable className={className} />
 }
 
+/**
+ * A 现网 result's 「入库并标注」: its detail opens on the import form; once it is stored, on the
+ * editor of the stored image. A failed import is offered again.
+ */
+function ImportAction({ item, record, onOpen }: {
+  item: SearchImage
+  record: ResultImport | undefined
+  onOpen: (item: SearchImage, mode: ResultDetailMode) => void
+}) {
+  if (record?.status === 'stored') {
+    return <button type="button" className="icon-button import-button is-stored" title="已入库：编辑它在图库里的标注" aria-label={`已入库，编辑标注：${item.title}`} onClick={() => onOpen(item, 'edit')}><CheckCircle2 size={16} /></button>
+  }
+  const running = record?.status === 'running'
+  return <button
+    type="button"
+    className="icon-button import-button"
+    title={record?.status === 'failed' ? '入库失败：点击查看原因并重新入库' : '入库并标注：先取原图，取不到时按缩略图从大到小尝试，存成 JPEG'}
+    aria-label={`入库并标注：${item.title}`}
+    disabled={running}
+    onClick={() => onOpen(item, 'import')}
+  >{running ? <LoaderCircle size={16} className="spin" /> : <CloudUpload size={16} />}</button>
+}
+
 function QueryPreview({ src }: { src: string }) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   return <div className="query-preview-frame" aria-busy={status === 'loading'}>
@@ -126,12 +153,14 @@ function Score({ value }: { value: number | null }) {
   </span>
 }
 
-function ResultTable({ items, onDetail, onDownload, downloading, selected, onToggle, outputsHeating, edited }: {
-  items: SearchImage[]; onDetail: (item: SearchImage) => void;
+function ResultTable({ items, onDetail, onDownload, downloading, selected, onToggle, outputsHeating, edited, imports }: {
+  items: SearchImage[]; onDetail: (item: SearchImage, mode?: ResultDetailMode) => void;
   onDownload: (item: SearchImage) => void; downloading: string | null;
   selected: Set<string>; onToggle: (id: string) => void; outputsHeating?: boolean
   /** Results whose annotation was changed after the search. */
   edited: ReadonlySet<string>
+  /** 现网 results stored in the library (or tried) since the search. */
+  imports: ResultImports
 }) {
   return <div className="result-table-scroll"><table className="result-table">
     <thead><tr><th>选择</th><th>图片</th><th>类别 / 标题</th><th>场景标签</th><th>标签</th><th>相似度</th><th>来源</th><th>通道</th><th>操作</th></tr></thead>
@@ -144,11 +173,13 @@ function ResultTable({ items, onDetail, onDownload, downloading, selected, onTog
       return <tr key={item.id} className={selected.has(item.id) ? 'result-row-selected' : ''}>
         <td>{image ? <input type="checkbox" className="result-checkbox" aria-label={`选择图片：${item.title}`} checked={selected.has(item.id)} onChange={() => onToggle(item.id)} /> : <span className="result-field-empty" title="菜谱识别结果没有图片，不能选来下载">—</span>}</td>
         <td><button className="table-image" onClick={() => onDetail(item)} aria-label={`查看图片详情：${item.title}`}><ResultThumbnail item={item} /></button></td>
-        <th scope="row"><button className="table-title" title={heading} onClick={() => onDetail(item)}>{heading}</button>{edited.has(item.id) && <ResultEditedMark />}</th>
+        <th scope="row"><button className="table-title" title={heading} onClick={() => onDetail(item)}>{heading}</button>{edited.has(item.id) && <ResultEditedMark />}{imports.get(item.id)?.status === 'stored' && <ResultStoredMark />}</th>
         <td>{library ? <ResultSceneLabel value={item.sceneLabel} /> : <span className="result-field-empty">—</span>}{image && (item.outputsHeating || outputsHeating) && <div className="result-table-heating"><HeatingFields show compact heatingGroup={item.heatingGroup} foodState={item.foodState} /></div>}</td>
         <td className="result-table-tags">{library ? <ResultTags value={item.tags} /> : <span className="result-field-empty">—</span>}</td>
         <td>{image ? <Score value={item.similarity} /> : <span className="result-field-empty">—</span>}</td><td>{item.siteName ?? '—'}</td><td><SourceBadge source={item.source} region={item.region} /></td>
-        <td><div className="table-actions"><button className="btn btn-secondary" onClick={() => onDetail(item)}>详情</button>{image && <button className="btn btn-secondary" disabled={Boolean(downloading)} aria-label={`下载图片：${item.title}`} onClick={() => onDownload(item)}>{downloading === item.id ? <LoaderCircle size={13} className="spin" /> : <ArrowDownToLine size={13} />}下载</button>}</div></td>
+        <td><div className="table-actions"><button className="btn btn-secondary" onClick={() => onDetail(item)}>详情</button>{image && <button className="btn btn-secondary" disabled={Boolean(downloading)} aria-label={`下载图片：${item.title}`} onClick={() => onDownload(item)}>{downloading === item.id ? <LoaderCircle size={13} className="spin" /> : <ArrowDownToLine size={13} />}下载</button>}{isImportableResult(item) && (imports.get(item.id)?.status === 'stored'
+          ? <button className="btn btn-secondary" aria-label={`已入库，编辑标注：${item.title}`} onClick={() => onDetail(item, 'edit')}><CheckCircle2 size={13} />已入库</button>
+          : <button className="btn btn-secondary" aria-label={`入库并标注：${item.title}`} disabled={imports.get(item.id)?.status === 'running'} onClick={() => onDetail(item, 'import')}><CloudUpload size={13} />入库</button>)}</div></td>
       </tr>
     })}</tbody>
   </table></div>
@@ -198,8 +229,18 @@ export default function App() {
   const [resultLayout, setResultLayout] = useState<'grid' | 'list'>('grid')
   const [page, setPage] = useState(1)
   const [detail, setDetail] = useState<SearchImage | null>(null)
+  /** What the detail opens on: the result, its stored image's editor, or the form that stores a 现网 result. */
+  const [detailMode, setDetailMode] = useState<ResultDetailMode>('view')
   /** Annotation saved (or images deleted) from the detail since these results came in; see features/search-detail. */
   const [edits, setEdits] = useState<ResultEdits>(NO_RESULT_EDITS)
+  /**
+   * 现网 results stored in the library since they came in (features/result-import), by the answer they
+   * belong to: their ids (「image-N」) only name a result within one answer. A batch keeps one per query
+   * image, so its marks survive switching between them; a new search or run starts over.
+   */
+  const [importLog, setImportLog] = useState<ReadonlyMap<SearchResponse, ResultImports>>(() => new Map())
+  /** 入库所选: the 现网 results being stored together, with the answer they belong to. */
+  const [importBatch, setImportBatch] = useState<{ response: SearchResponse; items: SearchImage[] } | null>(null)
   /** The category tree is read once a stored image's detail opens (its path; the editor's picker). */
   const [treeWanted, setTreeWanted] = useState(false)
   const [downloading, setDownloading] = useState<string | null>(null)
@@ -228,7 +269,7 @@ export default function App() {
   }, [file])
   useEffect(() => () => activeRequest.current?.abort(), [])
   useEffect(() => { setPage(1) }, [keyword, category, sort])
-  useEffect(() => { if (detail && isEditableResult(detail)) setTreeWanted(true) }, [detail])
+  useEffect(() => { if (detail && (isEditableResult(detail) || isImportableResult(detail))) setTreeWanted(true) }, [detail])
 
   const resetResults = useCallback(() => {
     activeRequest.current?.abort()
@@ -236,6 +277,16 @@ export default function App() {
     setBusy(false); setResponse(null); setSearched(false)
     setPage(1); setCategory('all'); setKeyword(''); setElapsed(null)
     setSelected(new Set()); setActiveQueryName(''); setActiveQueryImage(null); setDetail(null); setEdits(NO_RESULT_EDITS)
+    setImportLog(new Map()); setImportBatch(null)
+  }, [])
+  /** What storing a 现网 result of the answer `target` came to (null: back to not stored). */
+  const recordImport = useCallback((target: SearchResponse, card: SearchImage, record: ResultImport | null) => {
+    setImportLog(current => {
+      const records = new Map(current.get(target) ?? NO_RESULT_IMPORTS)
+      if (record) records.set(card.id, record)
+      else records.delete(card.id)
+      return new Map(current).set(target, records)
+    })
   }, [])
   // Another scene makes a single search's results stale. A batch keeps what each image already
   // got (its queue says where from) until the images are searched again (「全部重新搜索」).
@@ -275,7 +326,7 @@ export default function App() {
     if (mode === 'url' && !safeHttpUrl(url.trim())) { notify.warn('请输入有效的 HTTP 或 HTTPS 图片链接。', { title: '暂时不能搜索' }); return }
     const controller = new AbortController()
     activeRequest.current?.abort(); activeRequest.current = controller
-    setBusy(true); setResponse(null); setSearched(false); setEdits(NO_RESULT_EDITS)
+    setBusy(true); setResponse(null); setSearched(false); setEdits(NO_RESULT_EDITS); setImportLog(new Map())
     setCategory('all'); setKeyword(''); setPage(1); setElapsed(null)
     setSelected(new Set()); setActiveQueryName(mode === 'file' ? file!.name : url.trim())
     setActiveQueryImage(mode === 'file' ? file! : url.trim())
@@ -355,6 +406,41 @@ export default function App() {
       window.history.replaceState(null, '', `${next.pathname}${next.search}${next.hash}`)
     } catch { /* the tools open on their default tool */ }
   }
+  /** A result's detail, opened on the result itself, its stored image's editor or the import form. */
+  function openDetail(item: SearchImage, mode: ResultDetailMode = 'view') {
+    setDetailMode(mode)
+    setDetail(item)
+  }
+  /** 入库所选: store these 现网 results together (one annotation). */
+  function openImportBatch(targets: SearchImage[]) {
+    if (!response || !targets.length) return
+    setTreeWanted(true)
+    searchCategories.refresh()  // categories may have been edited since the tree was read
+    setImportBatch({ response, items: targets })
+  }
+  /** The editor wrote the image stored from a 现网 result: its record shows what is stored now. */
+  function importStored(card: SearchImage, image: ImageDetail) {
+    const record = imports.get(card.id)
+    if (!response || !record) return
+    recordImport(response, card, withStoredImage(record, {
+      id: image.id,
+      imageUrl: image.imageUrl ?? record.image?.imageUrl ?? null,
+      originalUrl: image.originalUrl ?? record.image?.originalUrl ?? null,
+      categoryId: image.categoryId,
+      labelStatus: image.labelStatus,
+      scenes: image.scenes,
+      description: image.description,
+      tags: image.tags,
+      foodState: image.foodState,
+    }))
+  }
+  /** The image stored from a 现网 result was deleted in the editor (null: it was gone already): the result can be stored again. */
+  function importDeleted(card: SearchImage, result: ImageDeleteResult | null) {
+    setDetail(null)
+    if (response) recordImport(response, card, null)
+    if (result === null) notify.info('入库的这张图片已经被删除了。')
+    else notify.success(result.cleanup === 'done' ? '已删除入库的图片，向量和原图、缩略图已清理。' : '已删除入库的图片；向量和图片文件稍后由清理任务删除。')
+  }
   /** ← / → in the detail: another result of the list, with the results page following it. */
   function showResult(item: SearchImage) {
     setDetail(item)
@@ -393,6 +479,8 @@ export default function App() {
 
   // The search's results as they are now: annotation saved from the detail since, deleted images left out
   const { items, edited } = useMemo(() => applyResultEdits(response?.items ?? [], edits), [response, edits])
+  // 现网 results stored in the library since (or tried): features/result-import
+  const imports = (response && importLog.get(response)) || NO_RESULT_IMPORTS
   const categories = [...new Set(items.flatMap(item => item.category ? [item.category] : []))]
   const filtered = items.filter(item => (category === 'all' || item.category === category) && (!keyword || `${item.title} ${item.tags} ${item.category ?? ''} ${item.sceneLabel ?? ''} ${item.siteName ?? ''}`.toLocaleLowerCase().includes(keyword.toLocaleLowerCase())))
   const sorted = sort === 'similarity' ? [...filtered].sort((a, b) => (b.similarity ?? -Infinity) - (a.similarity ?? -Infinity)) : filtered
@@ -409,6 +497,9 @@ export default function App() {
   const queryImageUrl = mode === 'url' ? safeHttpUrl(url.trim()) : null
   const waitingForResults = busy || (queryKind === 'batch' && batchRunning && !searched)
   const selectedItems = items.filter(item => selected.has(item.id))
+  // 现网 results (现网 Global, 业务搜图's Global fallback) can be stored in the library from here
+  const importShown = items.some(isImportableResult)
+  const selectedImportable = importableResults(selectedItems, imports)
   // 业务搜图: 菜谱识别's card is dish names, not an image — it is listed, but never selected or counted as one
   const imageCount = items.filter(hasImage).length
   const recipeCount = items.length - imageCount
@@ -578,6 +669,7 @@ export default function App() {
                 {selectedItems.length > 0 && <button className="text-button" onClick={() => setSelected(new Set())}>清空选择</button>}
               </div>
               {activeQueryName && searched && <div className="active-query-name" title={activeQueryName}><ImageIcon size={13} /><span>当前查询：{activeQueryName}</span></div>}
+              {importShown && <button className="btn btn-primary bulk-import-button" disabled={!selectedImportable.length} title={selectedImportable.length ? '用同一份标注把所选的现网结果存进自建库' : '勾选还没入库的现网结果后可以一起入库'} onClick={() => openImportBatch(selectedImportable)}><CloudUpload size={15} />入库所选{selectedImportable.length > 0 ? `（${selectedImportable.length}）` : ''}</button>}
               <button className="btn btn-primary bulk-download-button" disabled={!selectedItems.length} onClick={() => setDownloadItems(selectedItems)}><ArrowDownToLine size={15} />批量下载{selectedItems.length > 0 ? `（${selectedItems.length}）` : ''}</button>
             </div>}
             <div className={`results-content ${resultLayout === 'list' ? 'content-list' : ''}`}>
@@ -592,19 +684,23 @@ export default function App() {
                     // only 业务搜图 answers carry `fallback`: it detected regions and dishes that came to nothing
                     action={response?.fallback ? recipeToolButton : undefined}
                   />)
-              : resultLayout === 'list' ? <ResultTable items={visible} outputsHeating={response?.outputsHeating} edited={edited} onDetail={setDetail} onDownload={item => void saveImage(item)} downloading={downloading} selected={selected} onToggle={toggleSelected} />
+              : resultLayout === 'list' ? <ResultTable items={visible} outputsHeating={response?.outputsHeating} edited={edited} imports={imports} onDetail={openDetail} onDownload={item => void saveImage(item)} downloading={downloading} selected={selected} onToggle={toggleSelected} />
               : <div className="result-grid">{visible.map(item => <article className={`result-card ${selected.has(item.id) ? 'result-selected' : ''}`} key={item.id}>
                   {/* 菜谱识别's card has no image: nothing to select, score or download */}
                   {hasImage(item) && <label className="image-select"><input className="result-checkbox" type="checkbox" aria-label={`选择图片：${item.title}`} checked={selected.has(item.id)} onChange={() => toggleSelected(item.id)} /></label>}
-                  <button className="result-image-button" onClick={() => setDetail(item)} aria-label={`查看图片详情：${item.title}`}>
+                  <button className="result-image-button" onClick={() => openDetail(item)} aria-label={`查看图片详情：${item.title}`}>
                     <ResultThumbnail item={item} />{hasImage(item) && <Score value={item.similarity} />}<SourceBadge source={item.source} region={item.region} /><span className="image-hover-hint"><Search size={15} />查看详情</span>
                   </button>
                   <div className="result-card-body">
                     <ResultMetadata
                       item={item}
                       edited={edited.has(item.id)}
-                      onDetail={() => setDetail(item)}
-                      action={hasImage(item) ? <button className="icon-button download-button" title="下载图片" aria-label={`下载图片：${item.title}`} disabled={Boolean(downloading)} onClick={() => void saveImage(item)}>{downloading === item.id ? <LoaderCircle size={16} className="spin" /> : <ArrowDownToLine size={16} />}</button> : undefined}
+                      stored={imports.get(item.id)?.status === 'stored'}
+                      onDetail={() => openDetail(item)}
+                      action={hasImage(item) ? <>
+                        {isImportableResult(item) && <ImportAction item={item} record={imports.get(item.id)} onOpen={openDetail} />}
+                        <button className="icon-button download-button" title="下载图片" aria-label={`下载图片：${item.title}`} disabled={Boolean(downloading)} onClick={() => void saveImage(item)}>{downloading === item.id ? <LoaderCircle size={16} className="spin" /> : <ArrowDownToLine size={16} />}</button>
+                      </> : undefined}
                       footer={hasImage(item) && (item.outputsHeating || response?.outputsHeating) ? <HeatingFields show compact heatingGroup={item.heatingGroup} foodState={item.foodState} /> : undefined}
                     />
                   </div>
@@ -637,10 +733,26 @@ export default function App() {
       onManageScenes={() => { setDetail(null); openFromCheck('scenes', { sceneTab: 'sync' }) }}
       onUpload={() => { setDetail(null); navigate('import') }}
       onClose={() => setDetail(null)}
+      initialMode={detailMode}
+      importRecord={imports.get(shownDetail.id)}
+      onImportRecord={(card, record) => { if (response) recordImport(response, card, record) }}
+      onImportStored={importStored}
+      onImportDeleted={importDeleted}
+    />}
+    {importBatch && <ResultImportDialog
+      items={importBatch.items}
+      imports={importLog.get(importBatch.response) ?? NO_RESULT_IMPORTS}
+      apiBase={apiBase}
+      categories={searchCategories}
+      onRecord={(card, record) => recordImport(importBatch.response, card, record)}
+      // As the library's batch actions: a finished run clears the selection, a cancelled one keeps it
+      onFinished={() => setSelected(new Set())}
+      onEdit={card => { setImportBatch(null); openDetail(card, 'edit') }}
+      onClose={() => setImportBatch(null)}
     />}
     {downloadItems && <DownloadDialog items={downloadItems} apiBase={apiBase} onClose={() => setDownloadItems(null)} />}
     {settingsOpen && <Dialog title="搜索服务连接" onClose={() => setSettingsOpen(false)}><div className="settings-content"><p>连接现有的图像搜索服务。留空时使用当前站点的接口。</p><label htmlFor="api-base">服务地址</label><input className="input" id="api-base" type="url" placeholder="默认使用站点 /api" value={apiDraft} onChange={event => setApiDraft(event.target.value)} /><small>例如 http://127.0.0.1:8320，不包含 /api 路径。跨域连接需服务端允许访问。</small>{apiDraft.trim() && !safeHttpUrl(apiDraft.trim()) && <p className="inline-error">请输入 HTTP 或 HTTPS 地址。</p>}<div className="connection-info"><span className={`status-dot ${connection}`} />{connection === 'online' ? '接口可连接' : connection === 'checking' ? '正在检查连接…' : '当前未连接，请检查服务地址与后端运行状态'}<button className="text-button" onClick={() => void checkConnection()}>重新检查</button></div><div className="dialog-actions"><button className="btn btn-secondary" onClick={() => setSettingsOpen(false)}>取消</button><button className="btn btn-primary" disabled={Boolean(apiDraft.trim() && !safeHttpUrl(apiDraft.trim()))} onClick={saveSettings}><Check size={16} />保存连接</button></div></div></Dialog>}
-    {helpOpen && <Dialog title="开始使用食图" onClose={() => setHelpOpen(false)}><div className="help-content"><div><Search size={21} /><section><h3>以图搜图</h3><p>上传图片或输入可公开访问的图片直链，在自建库中检索。默认场景为「通用」（general）；可切换场景与拒识阈值后点「开始搜索」。切到「现网 Global」时可设置返回数量（1–20 条）。「批量搜索」对队列里的每张图使用所选的搜索目标：自建库走多图搜索接口（一次请求多张，共用场景和阈值），改了目标、场景或阈值后可「全部重新搜索」。「业务搜图」走给业务方的接口：先用整图查自建库；整图没有达到阈值的结果时，用 GroundingDINO 在查询图里检测到的区域分别查自建库（结果卡标「自建 · 区域」，详情里能看到是哪个区域），服务端开启菜谱识别时同时识别这些区域里的菜名（作为一条标「菜谱识别」的结果卡排在后面，没有图片）；都没有结果时可用现网 Global 兜底（结果卡标「Global」），返回数量对自建库和 Global 都生效。想看一张图的每个检测框识别成了什么、阈值该设多少，用「模型工具 · 菜谱识别」。空库时请先去「上传与导入」入库（PG + S3），不以 FlyB 外搜兜底为完成标准。</p></section></div><div><ArrowDownToLine size={21} /><section><h3>查看与下载</h3><p>点击结果打开详情，勾选图片后可「批量下载」。一体机场景下结果会展示加热组与食物状态（缺字段显示「—」）。</p></section></div><div><FolderOpen size={21} /><section><h3>图库与入库</h3><p>图库按场景筛选（默认 general），缩略图使用 S3 https 地址。入库时可设置类别（取自「食材管理」的类别树）、标签、描述、食物标注、来源与许可；场景按所选类别的规则预览，和规则不同的勾选入库后写成人工纳入 / 排除。单张图片可单独标注。</p></section></div><div className="help-note">相似度仅在服务返回分数时展示；结果分别显示原始类别、场景标签和图片标签。场景标签未配置时显示「未映射」。</div></div></Dialog>}
+    {helpOpen && <Dialog title="开始使用食图" onClose={() => setHelpOpen(false)}><div className="help-content"><div><Search size={21} /><section><h3>以图搜图</h3><p>上传图片或输入可公开访问的图片直链，在自建库中检索。默认场景为「通用」（general）；可切换场景与拒识阈值后点「开始搜索」。切到「现网 Global」时可设置返回数量（1–20 条）。现网 Global 的结果（含业务搜图的 Global 兜底）可以直接存进自建库：卡片上的上传按钮或详情里的「入库并标注」先填类别、标签等标注再入库，勾选多张后「入库所选」用同一份标注一起入库；服务端先取原图，原图取不到时按缩略图从大到小依次尝试，统一存成 JPEG，来源默认记为「外部图搜」；入库后卡片标「已入库」，可在详情里继续编辑标注。「批量搜索」对队列里的每张图使用所选的搜索目标：自建库走多图搜索接口（一次请求多张，共用场景和阈值），改了目标、场景或阈值后可「全部重新搜索」。「业务搜图」走给业务方的接口：先用整图查自建库；整图没有达到阈值的结果时，用 GroundingDINO 在查询图里检测到的区域分别查自建库（结果卡标「自建 · 区域」，详情里能看到是哪个区域），服务端开启菜谱识别时同时识别这些区域里的菜名（作为一条标「菜谱识别」的结果卡排在后面，没有图片）；都没有结果时可用现网 Global 兜底（结果卡标「Global」），返回数量对自建库和 Global 都生效。想看一张图的每个检测框识别成了什么、阈值该设多少，用「模型工具 · 菜谱识别」。空库时请先去「上传与导入」入库（PG + S3），不以 FlyB 外搜兜底为完成标准。</p></section></div><div><ArrowDownToLine size={21} /><section><h3>查看与下载</h3><p>点击结果打开详情，勾选图片后可「批量下载」。一体机场景下结果会展示加热组与食物状态（缺字段显示「—」）。</p></section></div><div><FolderOpen size={21} /><section><h3>图库与入库</h3><p>图库按场景筛选（默认 general），缩略图使用 S3 https 地址。入库时可设置类别（取自「食材管理」的类别树）、标签、描述、食物标注、来源与许可；场景按所选类别的规则预览，和规则不同的勾选入库后写成人工纳入 / 排除。单张图片可单独标注。</p></section></div><div className="help-note">相似度仅在服务返回分数时展示；结果分别显示原始类别、场景标签和图片标签。场景标签未配置时显示「未映射」。</div></div></Dialog>}
     {/* The one popup every page signals through notify() */}
     <StatusOverlay />
   </div></EnumCatalogProvider></SceneApiContext.Provider>

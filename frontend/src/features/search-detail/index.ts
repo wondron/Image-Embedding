@@ -1,4 +1,4 @@
-export { ResultDetailDialog, type ResultDetailDialogProps } from './ResultDetailDialog'
+export { ResultDetailDialog, type ResultDetailDialogProps, type ResultDetailMode } from './ResultDetailDialog'
 export {
   NO_RESULT_EDITS,
   RESULT_TAG_SEPARATOR,

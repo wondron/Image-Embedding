@@ -87,6 +87,10 @@ dialog.dialog.dialog-wide.result-detail {
 .rd-actions .btn-primary { border-color: var(--primary); background: var(--primary); color: #fff; }
 .rd-actions .btn-primary:hover:not(:disabled) { border-color: var(--primary-hover); background: var(--primary-hover); color: #fff; }
 
+/* -- import: a 现网 result's annotation form beside its photo (features/result-import) -------- */
+.rd-import { gap: 14px; }
+.rd-footnote.is-blocked { color: #b42318; }
+
 /* -- edit: the gallery editor (features/image-edit) in the same frame ------------------------ */
 .rd-edit { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .rd-edit-bar { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 2px 14px; padding: 6px 18px; border-bottom: 1px solid #e6ebf3; background: #f8fafc; color: #64748b; font-size: 12px; line-height: 1.6; }

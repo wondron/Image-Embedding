@@ -5,19 +5,19 @@
 只在用例设置了时才出现。
 """
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
 from app.schemas.search_hit import SearchHitBase
+from app.services.retrieval.index_url import MAX_INDEX_URLS
 
 
 # -- 请求 ---------------------------------------------------------------------------------
 
-class IndexJsonRequest(BaseModel):
-    """文件已经在 API 进程能读取的路径上时用的 JSON 请求体（§3.1）。"""
+class IndexAnnotationFields(BaseModel):
+    """入库时和图片一起写入的标注：JSON 入库（本地路径）和按地址入库共用。"""
 
-    path: str = Field(..., description="Local path reachable by the API process")
     description: str = Field(default="", description="图片描述，默认空字符串")
     category: str | None = None
     tags: list[str] | None = Field(
@@ -41,6 +41,39 @@ class IndexJsonRequest(BaseModel):
     total_mass_g: int | None = Field(default=None, gt=0, strict=True, description="总质量（克）")
     water_mass_g: int | None = Field(default=None, ge=0, strict=True, description="含水质量（克），可以为 0")
     main_ingredient_mass_g: int | None = Field(default=None, gt=0, strict=True, description="主食材质量（克）")
+
+
+class IndexJsonRequest(IndexAnnotationFields):
+    """文件已经在 API 进程能读取的路径上时用的 JSON 请求体（§3.1）。"""
+
+    path: str = Field(..., description="Local path reachable by the API process")
+
+
+class IndexUrlRequest(IndexAnnotationFields):
+    """按图片地址入库（POST /api/index/url）：现网搜索结果的原图和各尺寸缩略图。"""
+
+    urls: list[Annotated[str, Field(min_length=1, max_length=8192)]] = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_INDEX_URLS,
+        description=(
+            f"同一张图的地址（1～{MAX_INDEX_URLS} 个），按顺序尝试：原图在前，缩略图按尺寸从大到小；"
+            "第一个下载得到、能解码的图入库"
+        ),
+    )
+    filename: str | None = Field(
+        default=None, max_length=255, description="入库记录（入库任务）里显示的名字，如搜索结果的标题；不传时为第一个地址"
+    )
+    image_format: Literal["jpg", "original"] = Field(
+        default="jpg",
+        description=(
+            "原图存成什么格式：jpg（默认）已经是 JPEG 的原样存，其他格式转成 JPEG；"
+            "original 时 JPEG / PNG / WebP / GIF 原样存，其他格式仍转成 JPEG"
+        ),
+    )
+    source_type: str | None = Field(
+        default=None, description="来源，取值见 GET /api/enums/source_type；默认 external（外部图搜）"
+    )
 
 
 class SearchJsonRequest(BaseModel):
@@ -106,6 +139,32 @@ class IndexResponse(BaseModel):
     trace_id: str
     indexed: list[IndexedImage] = Field(default_factory=list)
     failed: list[IndexFailure] = Field(default_factory=list)
+
+
+# -- POST /api/index/url ------------------------------------------------------------------
+
+class IndexUrlSource(BaseModel):
+    """入库用的是哪个地址。"""
+
+    url: str = Field(..., description="入库用的地址（规范化后）")
+    index: int = Field(..., description="在请求 urls 里的位置，从 0 开始；0 一般是原图，之后是缩略图")
+    media_type: str = Field(..., description="下载到的格式，如 image/webp")
+    converted: bool = Field(..., description="true：重新编码成 JPEG 后存；false：下载到的字节原样存")
+
+
+class IndexUrlAttempt(BaseModel):
+    """在用上的地址之前，没有取到图的一个地址。"""
+
+    url: str
+    error: str = Field(..., description="错误码，如 DOWNLOAD_FAILED、DOWNLOAD_TIMEOUT、FILE_TOO_LARGE、UNSUPPORTED_MEDIA_TYPE")
+    detail: str
+
+
+class IndexUrlResponse(IndexResponse):
+    """indexed 只有一项（failed 总是空：失败时整个请求失败）。"""
+
+    source: IndexUrlSource
+    attempts: list[IndexUrlAttempt] = Field(default_factory=list, description="用上的地址之前没取到图的地址和原因，按请求顺序")
 
 
 # -- POST /api/search（§6.1.1）------------------------------------------------------------

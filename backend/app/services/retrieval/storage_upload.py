@@ -14,12 +14,50 @@ from app.core import errors as err
 from app.repositories.ports import ImageStoragePort
 from app.utils.storage_keys import (
     THUMB_LONG_EDGE,
+    content_type_for_ext,
     different_objects,
     guess_ext_from_bytes_header,
     guess_ext_from_content_type,
+    sniff_ext,
 )
 
 logger = logging.getLogger("retrieval.storage_upload")
+
+# 转成 JPEG 存原图时的质量（按地址入库）：存的是「原图」，接近无损
+JPEG_QUALITY = 95
+# 透明的部分铺在这个底色上（JPEG 没有透明通道；直接丢掉 alpha 时透明处是黑的）
+JPEG_BACKGROUND = (255, 255, 255)
+
+
+def to_jpeg(image_bytes: bytes, *, quality: int = JPEG_QUALITY) -> bytes:
+    """重新编码成 RGB JPEG：按 EXIF 方向转正，透明处铺白底，动图取第一帧，保留 ICC 色彩配置。
+
+    同样的字节总是得到同样的结果（入库按存下来的字节算图片 id）。解码或编码失败为 INDEX_BAD_IMAGE。
+    """
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as exc:
+        raise err.index_bad_image("Pillow required for JPEG conversion") from exc
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as source:
+            icc_profile = source.info.get("icc_profile")
+            image = ImageOps.exif_transpose(source)
+            if image.mode in ("RGBA", "LA", "PA", "RGBa", "La") or "transparency" in image.info:
+                rgba = image.convert("RGBA")
+                image = Image.new("RGB", rgba.size, JPEG_BACKGROUND)
+                image.paste(rgba, mask=rgba.getchannel("A"))
+            elif image.mode != "RGB":
+                image = image.convert("RGB")
+            out = io.BytesIO()
+            options: dict[str, Any] = {"quality": quality, "optimize": True}
+            if icc_profile:
+                options["icc_profile"] = icc_profile
+            image.save(out, format="JPEG", **options)
+            return out.getvalue()
+    except err.AppError:
+        raise
+    except Exception as exc:
+        raise err.index_bad_image(f"jpeg encode failed: {type(exc).__name__}: {exc}") from exc
 
 
 def make_thumb_webp(image_bytes: bytes, *, long_edge: int = THUMB_LONG_EDGE) -> bytes:
@@ -60,6 +98,8 @@ def put_original_and_thumb(
 
     key：original/{shard}/{id}.{ext}、thumb/{shard}/{id}.webp，shard = SHA-256[0:2] 的十六进制
     （id 的前两个字符）——key 里没有场景或类别；可选的 IMAGE_STORAGE_CONFIG.key_prefix 由存储端口通过 storage_keys 加上。
+    没给 content_type 时按文件头设原图的 Content-Type（JPEG -> image/jpeg），浏览器打开 original_url 时直接显示；
+    文件头认不出的格式（如 BMP）不设，和以前一样。
     """
     if not image_bytes:
         raise err.index_bad_image("empty image bytes")
@@ -67,7 +107,8 @@ def put_original_and_thumb(
     if ext is None and content_type is None:
         resolved_ext = guess_ext_from_bytes_header(image_bytes)
     original_url = storage.put_original(
-        image_id, image_bytes, ext=resolved_ext, content_type=content_type
+        image_id, image_bytes, ext=resolved_ext,
+        content_type=content_type or content_type_for_ext(sniff_ext(image_bytes)),
     )
     thumb_bytes = make_thumb_webp(image_bytes)
     thumb_url = storage.put_thumb(image_id, thumb_bytes, content_type="image/webp")

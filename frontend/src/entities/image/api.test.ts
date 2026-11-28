@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MAX_INDEX_FILES, buildListImagesQuery, deleteImage, getImage, indexImage, listImages, payloadDifferences, pushImageVector, reembedImage, updateImage } from '.'
+import {
+  MAX_INDEX_FILES, MAX_INDEX_URLS, buildListImagesQuery, deleteImage, getImage, indexImage, indexImageUrl, indexUrlFailures, listImages,
+  payloadDifferences, pushImageVector, reembedImage, updateImage,
+} from '.'
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
 const png = (name = 'a.png') => new File(['image-data'], name, { type: 'image/png' })
@@ -55,6 +58,83 @@ describe('listImages (GET /api/images)', () => {
     await expect(listImages({ scene: 'x' })).rejects.toThrow('图库列表失败（HTTP 422 · LIST_UNKNOWN_SCENE）：unknown scene: x')
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     await expect(listImages()).rejects.toThrow('无法连接图库服务')
+  })
+})
+
+describe('indexImageUrl (POST /api/index/url)', () => {
+  const stored = (body: Record<string, unknown> = {}) => json({
+    ok: true, trace_id: 't-url', indexed: [{ ...indexed('u1'), original_url: 'https://s3.example/o/u1.jpg', created: true, width: 896, height: 896 }], failed: [],
+    source: { url: 'https://img.example/large.jpeg', index: 1, media_type: 'image/webp', converted: true },
+    attempts: [{ url: 'https://img.example/o.jpg', error: 'DOWNLOAD_FAILED', detail: 'Image download failed (upstream HTTP 403).' }],
+    ...body,
+  })
+
+  it('sends the addresses in order as JSON with the annotation; amounts as integers, the label status only with a category', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(stored())
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await indexImageUrl({
+      urls: ['https://img.example/o.jpg', '//img.example/large.jpeg', 'javascript:alert(1)', 'https://img.example/o.jpg', null],
+      filename: '  永佳 青贝贝南瓜  ', category: 'ingredient.pumpkin', labelStatus: 'verified', tags: ['南瓜'], description: '整个',
+      sourceType: ' external ', license: 'unknown', foodState: 'raw', foodCount: 2, totalMassG: null, waterMassG: 0, baseUrl: 'http://127.0.0.1:8320',
+    })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:8320/api/index/url')
+    expect(init.method).toBe('POST')
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(JSON.parse(init.body as string)).toEqual({
+      urls: ['https://img.example/o.jpg', 'https://img.example/large.jpeg'],
+      filename: '永佳 青贝贝南瓜', category: 'ingredient.pumpkin', label_status: 'verified', tags: ['南瓜'], description: '整个',
+      source_type: 'external', license: 'unknown', food_state: 'raw', food_count: 2, water_mass_g: 0,
+    })
+    expect(result).toMatchObject({
+      image: { id: 'u1', created: true, width: 896 },
+      source: { url: 'https://img.example/large.jpeg', index: 1, mediaType: 'image/webp', converted: true },
+      attempts: [{ url: 'https://img.example/o.jpg', error: 'DOWNLOAD_FAILED' }],
+      traceId: 't-url',
+    })
+  })
+
+  it('leaves out what is not filled in, sends at most ten addresses and cuts a long name on whole characters', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(stored())
+    vi.stubGlobal('fetch', fetchMock)
+    const urls = Array.from({ length: 12 }, (_, n) => `https://img.example/${n}.jpg`)
+    await indexImageUrl({ urls, filename: '🍅'.repeat(250), labelStatus: 'auto', tags: [], description: '  ' })
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string)
+    expect(body.urls).toEqual(urls.slice(0, MAX_INDEX_URLS))
+    expect(Array.from(body.filename as string)).toHaveLength(200)
+    expect(body.filename).toBe('🍅'.repeat(200))
+    expect(Object.keys(body).sort()).toEqual(['filename', 'urls'])
+  })
+
+  it('refuses a result without a safe address, and a 2xx without the stored image', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({ ok: true, trace_id: 't', indexed: [], failed: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(indexImageUrl({ urls: ['javascript:alert(1)', ''] })).rejects.toThrow('没有可用的图片地址')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await expect(indexImageUrl({ urls: ['https://img.example/o.jpg'] })).rejects.toMatchObject({ code: 'INDEX_PROTOCOL_ERROR' })
+  })
+
+  it('reads an older server without source / attempts', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({ ok: true, trace_id: 't', indexed: [indexed('u2')], failed: [] })))
+    expect(await indexImageUrl({ urls: ['https://img.example/o.jpg'] })).toMatchObject({ source: null, attempts: [] })
+  })
+
+  it('gives each address\'s reason when none gave an image', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({
+      ok: false, error: 'INDEX_SOURCE_UNAVAILABLE', detail: 'none of the 2 image URLs gave a usable image; …', trace_id: 't-x',
+      errors: [
+        { url: 'https://img.example/o.jpg', error: 'DOWNLOAD_TIMEOUT', detail: 'The image download timed out.' },
+        { url: 'https://img.example/large.jpg', error: 'UNSUPPORTED_MEDIA_TYPE', detail: 'not an image' },
+        { error: 'NO_URL' },
+      ],
+    }, 502)))
+    const failure = await indexImageUrl({ urls: ['https://img.example/o.jpg', 'https://img.example/large.jpg'] }).catch(cause => cause)
+    expect(failure).toMatchObject({ status: 502, code: 'INDEX_SOURCE_UNAVAILABLE', traceId: 't-x' })
+    expect(indexUrlFailures(failure)).toEqual([
+      { url: 'https://img.example/o.jpg', error: 'DOWNLOAD_TIMEOUT', detail: 'The image download timed out.' },
+      { url: 'https://img.example/large.jpg', error: 'UNSUPPORTED_MEDIA_TYPE', detail: 'not an image' },
+    ])
+    expect(indexUrlFailures(new Error('x'))).toEqual([])
   })
 })
 

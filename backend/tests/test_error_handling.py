@@ -36,6 +36,16 @@ def build_app() -> FastAPI:
         except KeyError as exc:
             raise errors.index_postgres_failed(SQL_DETAIL) from exc
 
+    @app.get("/with-reasons")
+    def with_reasons():
+        raise errors.index_source_unavailable("none of the 1 image URLs gave a usable image", attempts=[
+            {"url": "https://img.test/a.jpg", "error": "DOWNLOAD_TIMEOUT", "detail": "timed out"},
+        ])
+
+    @app.get("/internal-with-reasons")
+    def internal_with_reasons():
+        raise AppError("INDEX_QDRANT_FAILED", "qdrant: secret host", errors=[{"host": "secret host"}])
+
     @app.get("/boom")
     def boom():
         raise RuntimeError("secret internals")
@@ -74,6 +84,16 @@ class ErrorEnvelopeTests(unittest.TestCase):
     def test_app_error_and_domain_errors_share_the_envelope(self):
         self.assert_envelope(self.client.get("/app-error"), 409, "SOMETHING_FAILED", "went wrong")
         self.assert_envelope(self.client.get("/domain-error"), 422, "SEARCH_UNKNOWN_SCENE", "unknown scene: 'x'")
+
+    def test_reasons_of_an_app_error_go_out_in_errors_but_never_for_internal_codes(self):
+        body = self.assert_envelope(self.client.get("/with-reasons"), 502, "INDEX_SOURCE_UNAVAILABLE")
+        self.assertEqual(body["errors"], [{"url": "https://img.test/a.jpg", "error": "DOWNLOAD_TIMEOUT", "detail": "timed out"}])
+        with self.assertLogs("api.errors", level="ERROR"):
+            response = self.client.get("/internal-with-reasons")
+        body = self.assert_envelope(response, 502, "INDEX_QDRANT_FAILED", "vector store write failed")
+        self.assertNotIn("errors", body)
+        self.assertNotIn("secret", response.text)
+        self.assertNotIn("errors", self.client.get("/app-error").json())  # 没有逐项原因时不出现
 
     def test_unexpected_errors_are_logged_but_not_leaked(self):
         with self.assertLogs("api.errors", level="ERROR") as logs:

@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+import time
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Type, TypeVar
 
@@ -25,12 +26,15 @@ from app.api.deps import require_catalog, require_retrieval
 from app.api.uploads import form_upload, read_upload
 from app.bootstrap.dependency_logging import redact_text
 from app.bootstrap.state import ApplicationState
+from app.clients import public_image
 from app.clients.image_fetch import read_url_bytes
+from app.core.enums import EXTERNAL_SOURCE_TYPE
 from app.core.middleware import bind_trace_id
 from app.core.observability.log_helper import log_timing
 from app.core.rules.food_fields import FOOD_FIELDS
-from app.schemas.retrieval import IndexJsonRequest, SearchJsonRequest
+from app.schemas.retrieval import IndexJsonRequest, IndexUrlRequest, SearchJsonRequest
 from app.core import errors as err
+from app.services.retrieval import index_url
 from app.utils.timer import timer_tool
 
 logger = logging.getLogger("svc.retrieval")
@@ -183,6 +187,66 @@ async def _index_items_from_form(request: Request, max_bytes: int) -> List[Dict[
         data = await read_upload(upload, max_bytes)
         items.append({"image_bytes": data, "filename": upload.filename or "upload.bin", **shared})
     return items
+
+
+def _fetch_public_image(url: str, max_bytes: int, timeout_s: float) -> tuple[bytes, str]:
+    return public_image.fetch_image(url, max_bytes=max_bytes, total_timeout=timeout_s)
+
+
+async def index_from_urls(runtime: ApplicationState, request: Request, raw: IndexUrlRequest) -> Dict[str, Any]:
+    """{urls, filename, image_format, 以及和 JSON 入库相同的标注}：按顺序下载，第一张取到的图入库
+    （默认转成 JPEG，app.services.retrieval.index_url）。
+
+    下载在向量写入闸门之外（切换模型版本不用等慢下载），只有入库本身在闸门里。每个地址都没取到时
+    记一行失败的入库记录，返回 INDEX_SOURCE_UNAVAILABLE（502）。入库本身的失败照 /api/index/file。
+    """
+    trace_id = bind_trace_id(request)
+    stack = require_retrieval(runtime)  # 在下载任何东西之前先确定 NOT_READY
+    label = (raw.filename or "").strip() or raw.urls[0]
+    started = time.perf_counter()
+    source, attempts = await run_in_threadpool(
+        index_url.first_image,
+        raw.urls,
+        fetch=_fetch_public_image,
+        image_format=raw.image_format,
+        max_bytes=runtime.max_image_bytes,
+        timeout_s=runtime.http_timeout,
+    )
+    if source is None:
+        failure = err.index_source_unavailable(
+            index_url.unavailable_detail(attempts), attempts=[asdict(attempt) for attempt in attempts]
+        )
+        await run_in_threadpool(stack.index_uc.record_failure, label, failure, started=started, trace_id=trace_id)
+        raise failure
+    item = {
+        "image_bytes": source.data,
+        "filename": label,
+        "category": raw.category,
+        "tags": raw.tags,
+        "scene": raw.scene,
+        "scenes": raw.scenes,
+        "description": raw.description,
+        **{key: getattr(raw, key) for key in LABEL_KEYS},
+        **{key: getattr(raw, key) for key in FOOD_KEYS},
+        # 现网搜索结果：不传来源时记为外部图搜
+        "source_type": (raw.source_type or "").strip() or EXTERNAL_SOURCE_TYPE,
+    }
+    indexed = await run_in_threadpool(
+        _write_vectors, runtime, lambda current: current.index_uc.execute_file(item, trace_id=trace_id)
+    )
+    return {
+        "ok": True,
+        "trace_id": trace_id,
+        "indexed": [indexed],
+        "failed": [],
+        "source": {
+            "url": source.url,
+            "index": source.index,
+            "media_type": source.media_type,
+            "converted": source.converted,
+        },
+        "attempts": [asdict(attempt) for attempt in attempts],
+    }
 
 
 def _raise_if_batch_failed_uniformly(outcome: Dict[str, Any]) -> None:

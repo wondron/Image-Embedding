@@ -30,14 +30,18 @@ export interface AnnotationFormProps {
   categories: CategoryTreeState
   scenes: SceneCatalogView
   disabled?: boolean
+  /** Under the label status: when to pick which (default: the wording for a batch of uploads). */
+  labelHint?: string
 }
+
+const BATCH_LABEL_HINT = '批量指定的类别默认记为自动标注；逐张核对过再选「已核验」。'
 
 /**
  * Every field an upload can carry: category (from the category tree) and label status, scenes
  * (rule preview + manual changes), tags, description, the food annotation, source and license.
  * Enum options come from GET /api/enums. Used for the batch and for one image alike.
  */
-export function AnnotationForm({ value, onChange, errors, categories, scenes, disabled = false }: AnnotationFormProps) {
+export function AnnotationForm({ value, onChange, errors, categories, scenes, disabled = false, labelHint = BATCH_LABEL_HINT }: AnnotationFormProps) {
   const base = useId()
   const { catalog } = useEnumCatalog()
   const [foodOpen, setFoodOpen] = useState(() => foodFieldsFilled(value) > 0)
@@ -72,7 +76,7 @@ export function AnnotationForm({ value, onChange, errors, categories, scenes, di
         <legend>标注状态</legend>
         <label><input type="radio" name={`${base}-label`} checked={value.labelStatus === 'auto'} onChange={() => set({ labelStatus: 'auto' })} />自动标注</label>
         <label><input type="radio" name={`${base}-label`} checked={value.labelStatus === 'verified'} onChange={() => set({ labelStatus: 'verified' })} />已核验</label>
-        <small>批量指定的类别默认记为自动标注；逐张核对过再选「已核验」。</small>
+        <small>{labelHint}</small>
       </fieldset>}
       <SceneAssignment
         legend="场景"

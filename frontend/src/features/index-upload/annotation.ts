@@ -38,6 +38,8 @@ export interface ImportAnnotation extends FoodFieldValues {
 
 // backend/app/core/enums.py: the values the server uses when none is sent; always in the enum file
 export const DEFAULT_SOURCE_TYPE = 'user_upload'
+/** 外部图搜: what an image stored from a 现网 search result comes from (POST /api/index/url's default). */
+export const EXTERNAL_SOURCE_TYPE = 'external'
 export const DEFAULT_LICENSE = 'unknown'
 
 export type AnnotationField = 'category' | ImageFieldName

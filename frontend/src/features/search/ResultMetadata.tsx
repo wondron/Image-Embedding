@@ -18,6 +18,11 @@ export function ResultEditedMark() {
   return <span className="result-edited" title="搜索之后修改过标注，这里显示的是保存后的内容；相似度仍是搜索时的分数">已修改</span>
 }
 
+/** A 现网 result stored in the self-built library after the search. */
+export function ResultStoredMark() {
+  return <span className="result-stored" title="这次搜索后存进了自建库；打开详情可编辑它在图库里的标注">已入库</span>
+}
+
 /**
  * A hit of the self-built library carries the library's own annotation (category, the scene's
  * label, tags); a result of the global search only has a title and the site it came from.
@@ -35,6 +40,8 @@ export interface ResultMetadataProps {
   footer?: ReactNode
   /** Its annotation was changed after the search. */
   edited?: boolean
+  /** A 现网 result stored in the library after the search. */
+  stored?: boolean
 }
 
 /**
@@ -43,7 +50,7 @@ export interface ResultMetadataProps {
  * and carries the action; rows that do not apply to a channel are left out, not shown empty.
  * 菜谱识别's card (业务搜图) is headed by the dish names it recognised in the query image.
  */
-export function ResultMetadata({ item, onDetail, action, footer, edited = false }: ResultMetadataProps) {
+export function ResultMetadata({ item, onDetail, action, footer, edited = false, stored = false }: ResultMetadataProps) {
   const library = isLibraryHit(item)
   const recipe = item.source === 'recipe'
   const heading = library ? item.category ?? '未分类' : item.title
@@ -54,6 +61,7 @@ export function ResultMetadata({ item, onDetail, action, footer, edited = false 
         <dd>
           <h3><button type="button" className={library && !item.category ? 'is-empty' : ''} onClick={onDetail} title={heading}>{heading}</button></h3>
           {edited && <ResultEditedMark />}
+          {stored && <ResultStoredMark />}
           {action}
         </dd>
       </div>

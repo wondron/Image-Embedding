@@ -2,6 +2,7 @@ export { AnnotationForm, type AnnotationFormProps, type SceneCatalogView } from 
 export {
   DEFAULT_LICENSE,
   DEFAULT_SOURCE_TYPE,
+  EXTERNAL_SOURCE_TYPE,
   type AnnotationErrors,
   type AnnotationField,
   type ImportAnnotation,
@@ -23,3 +24,4 @@ export {
   ruleMatches,
   toggleSceneOverride,
 } from './scenePlan'
+export { type SceneStepsOutcome, applySceneSteps } from './sceneWrites'

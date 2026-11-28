@@ -1,5 +1,10 @@
-import { ApiError, requestJson, requestJsonResult, type ApiLabels, type ImageUpdateRequestWire } from '../../shared/api'
-import { asObject, asText } from '../../shared/lib/parse'
+import {
+  ApiError, requestJson, requestJsonResult,
+  type ApiLabels, type ImageUpdateRequestWire, type IndexUrlAttemptWire, type IndexUrlRequestWire, type IndexUrlResponseWire,
+  type IndexUrlSourceWire,
+} from '../../shared/api'
+import { asObject, asText, untrusted, untrustedList, type Untrusted } from '../../shared/lib/parse'
+import { uniqueHttpUrls } from '../../shared/lib/safeHttpUrl'
 import { DEFAULT_SCENE, toApiSceneCode } from '../scene'
 import {
   toImageDetail,
@@ -12,6 +17,7 @@ import {
 import {
   toIndexResponse,
   toListImagesResponse,
+  type IndexedImage,
   type IndexResponse,
   type LabelStatus,
   type ListImagesResponse,
@@ -184,6 +190,139 @@ export async function indexImage({
     throw new Error('入库接口未返回已索引条目，请检查后端响应。')
   }
   return result
+}
+
+// -- POST /api/index/url (按图片地址入库：现网搜索结果) -------------------------------------
+
+/** Addresses one POST /api/index/url request may carry (the server's MAX_INDEX_URLS). */
+export const MAX_INDEX_URLS = 10
+/** 入库任务 shows the name; the server takes up to 255 characters. */
+const MAX_INDEX_NAME = 200
+
+export interface IndexUrlOptions extends IndexFoodFields {
+  /**
+   * One image's addresses in the order the server tries them: the original, then the thumbnails
+   * from large to small. Unsafe links and duplicates are dropped, and at most MAX_INDEX_URLS sent.
+   */
+  urls: readonly (string | null | undefined)[]
+  /** What 入库任务 calls the image (a result's title); omitted: the server uses the first URL. */
+  filename?: string
+  /** Category code (categories.code); the server resolves it. */
+  category?: string
+  tags?: string[]
+  description?: string
+  /** auto / verified; only meaningful with a category. */
+  labelStatus?: 'auto' | 'verified'
+  /** Omitted: the server's external (外部图搜). */
+  sourceType?: string
+  license?: string
+  baseUrl?: string
+  signal?: AbortSignal
+}
+
+/** Which address the stored image came from. */
+export interface IndexUrlSource {
+  url: string
+  /** Position in the addresses sent: 0 is the first (the original), then the thumbnails. */
+  index: number
+  /** As downloaded, e.g. image/webp. */
+  mediaType: string | null
+  /** Re-encoded as JPEG before it was stored. */
+  converted: boolean
+}
+
+/** An address the server tried and could not use. */
+export interface IndexUrlAttempt {
+  url: string
+  /** e.g. DOWNLOAD_FAILED, DOWNLOAD_TIMEOUT, FILE_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE. */
+  error: string | null
+  detail: string | null
+}
+
+export interface IndexUrlResult {
+  image: IndexedImage
+  /** null when the server did not say (an older server). */
+  source: IndexUrlSource | null
+  /** Addresses before the one used that gave no image, in the order sent. */
+  attempts: IndexUrlAttempt[]
+  traceId: string | null
+}
+
+/** The addresses of a request: safe HTTP(S) links, no duplicates, at most MAX_INDEX_URLS. */
+export function indexUrlCandidates(urls: IndexUrlOptions['urls']): string[] {
+  return uniqueHttpUrls(urls).slice(0, MAX_INDEX_URLS)
+}
+
+function toAttempt(entry: Untrusted<IndexUrlAttemptWire>): IndexUrlAttempt | null {
+  const url = asText(entry.url)
+  return url ? { url, error: asText(entry.error), detail: asText(entry.detail) } : null
+}
+
+/**
+ * The reasons an INDEX_SOURCE_UNAVAILABLE failure gives for each address (its `errors`), in the
+ * order they were tried; [] for any other failure.
+ */
+export function indexUrlFailures(error: unknown): IndexUrlAttempt[] {
+  if (!(error instanceof ApiError) || error.code !== 'INDEX_SOURCE_UNAVAILABLE') return []
+  return untrustedList<IndexUrlAttemptWire>(error.errors).map(toAttempt).filter((entry): entry is IndexUrlAttempt => entry !== null)
+}
+
+/**
+ * Index one image from its addresses via POST /api/index/url: the server downloads them in order,
+ * stores the first that gives an image (as JPEG unless it already is one) and indexes it with the
+ * annotation. Fails with INDEX_SOURCE_UNAVAILABLE (502) when none does; see indexUrlFailures.
+ */
+export async function indexImageUrl({
+  urls,
+  filename,
+  category,
+  tags,
+  description,
+  labelStatus,
+  sourceType,
+  license,
+  baseUrl,
+  signal,
+  ...food
+}: IndexUrlOptions): Promise<IndexUrlResult> {
+  const candidates = indexUrlCandidates(urls)
+  if (!candidates.length) throw new Error('这张图片没有可用的图片地址，不能入库。')
+  const body: IndexUrlRequestWire = { urls: candidates }
+  // Whole characters, so the cut never splits a surrogate pair
+  const name = Array.from(filename?.trim() ?? '').slice(0, MAX_INDEX_NAME).join('')
+  if (name) body.filename = name
+  if (category && category !== '未分类') {
+    body.category = category
+    if (labelStatus) body.label_status = labelStatus
+  }
+  if (tags?.length) body.tags = [...tags]
+  if (description?.trim()) body.description = description
+  if (sourceType?.trim()) body.source_type = sourceType.trim()
+  if (license?.trim()) body.license = license.trim()
+  // JSON: the amounts go as integers (the server takes them strictly)
+  if (food.foodState?.trim()) body.food_state = food.foodState.trim()
+  if (food.foodProcessing?.trim()) body.food_processing = food.foodProcessing.trim()
+  if (typeof food.foodCount === 'number') body.food_count = food.foodCount
+  if (typeof food.totalMassG === 'number') body.total_mass_g = food.totalMassG
+  if (typeof food.waterMassG === 'number') body.water_mass_g = food.waterMassG
+  if (typeof food.mainIngredientMassG === 'number') body.main_ingredient_mass_g = food.mainIngredientMassG
+
+  const result = await requestJsonResult('/api/index/url', { baseUrl, method: 'POST', json: body, signal, labels: INDEX_LABELS })
+  const parsed = toIndexResponse(result.body)
+  const image = parsed.indexed[0]
+  // A 2xx without the image: it may have been stored, so the caller says to check the library
+  if (!image) throw new ApiError('入库接口没有返回入库的图片，请到图库核对是否已入库。', { status: result.status, traceId: result.traceId, code: 'INDEX_PROTOCOL_ERROR' })
+  const payload = untrusted<IndexUrlResponseWire>(result.body)
+  const source = untrusted<IndexUrlSourceWire>(payload?.source)
+  const sourceUrl = asText(source?.url)
+  return {
+    image,
+    source: source && sourceUrl && typeof source.index === 'number' && Number.isInteger(source.index) && source.index >= 0
+      ? { url: sourceUrl, index: source.index, mediaType: asText(source.media_type), converted: source.converted === true }
+      : null,
+    attempts: untrustedList<IndexUrlAttemptWire>(payload?.attempts).map(toAttempt).filter((entry): entry is IndexUrlAttempt => entry !== null),
+    traceId: parsed.traceId ?? result.traceId,
+  }
 }
 
 // -- one stored image: GET / PATCH / DELETE /api/images/{id}, POST …/vector-sync ---------
