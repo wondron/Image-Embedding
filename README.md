@@ -61,6 +61,29 @@ python backend/scripts/index_folder.py
 网络异常及服务故障会自动重试。字节相同的图片由后端去重，重复上传保留首次入库的标注。
 退出码：`0` 全部成功或已存在，`1` 有失败或中断，`2` 配置错误或后端未就绪。
 
+### 数据集批量入库（几十万张）
+
+`index_folder.py` 适合几百张的调试；整个数据集用 `backend/scripts/bulk_index.py`：按图片所在文件夹的名字（菜名）对应
+「食材管理」里的类别，多路并发上传，断点续传。图片在服务器上就在服务器上跑，`--base-url` 指向本机后端。
+
+```powershell
+cd backend
+# 1. 生成类别对照表（只读类别，不上传）：文件夹名和类别的中文主名、别名或编码一致就自动填上
+python scripts/bulk_index.py plan --root D:/dataset/菜谱 --map D:/dataset/category_map.csv
+# 用 Excel 打开 category_map.csv，只改 category_code 一列：多个类别同名（ambiguous）、没找到（none）的手填，空着的不上传
+# 2. 试跑 1000 张，看速度
+python scripts/bulk_index.py run --root D:/dataset/菜谱 --map D:/dataset/category_map.csv --limit 1000
+# 3. 全量
+python scripts/bulk_index.py run --root D:/dataset/菜谱 --map D:/dataset/category_map.csv --workers 4 --source-type device
+```
+
+- 每张图处理完写一行进度文件（对照表旁边的 `category_map.journal.jsonl`），重跑跳过已完成的，失败的再试；可以随时 Ctrl+C。
+- 上传前本地算出图片 id（SHA-256 前 16 字节，和服务端相同）先查库：库里已有的不再上传。类别和对照表不同的只记下来、不改，
+  确认后加 `--update-existing` 重跑改成对照表的类别。数据集里字节相同的图片只传一次。
+- 类别默认记为自动标注（`--label-status verified` 记为已核验）；`--source-type`、`--license` 取值见 `GET /api/enums`。
+- 对照表里有不存在或已停用的编码、或后端未就绪时不开始；连续几张都是服务端故障、或表单字段不合法时停止。
+- 其他参数见 `python scripts/bulk_index.py run --help`。
+
 ## 配置来源
 
 类别编码允许大小写并保留原样（例如 `ingredient.HongSu`），按小写判重；`ingredient.hongsu` 与它视为同一编码。
