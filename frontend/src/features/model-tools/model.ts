@@ -1,16 +1,18 @@
 import type {
   GdinoDetectionWire, GdinoResponseWire, RecipeCandidateWire, RecipeRegionWire, RecipeToolResponseWire, SegmentResponseWire,
 } from '../../shared/api'
+import { AUTO_TOP_K_MAX } from '../../entities/search-result'
 import { asFiniteNumber, asInteger, asText, untrusted, untrustedList, type Untrusted } from '../../shared/lib/parse'
+import { SCORE_MIN } from '../../shared/lib/score'
 
 /**
- * The tools of the page: GroundingDINO detection, segmentation, and 业务搜图's 菜谱识别 laid open
- * (POST /api/tools/gdino, /api/tools/segment, /api/tools/recipe).
+ * The tools of the page: GroundingDINO detection, segmentation, 业务搜图's 菜谱识别 laid open, and 业务搜图
+ * itself step by step (POST /api/tools/gdino, /api/tools/segment, /api/tools/recipe, /api/tools/auto-search/*).
  */
-export type ToolKey = 'gdino' | 'segment' | 'recipe'
+export type ToolKey = 'gdino' | 'segment' | 'recipe' | 'auto'
 
 export function isToolKey(value: unknown): value is ToolKey {
-  return value === 'gdino' || value === 'segment' || value === 'recipe'
+  return value === 'gdino' || value === 'segment' || value === 'recipe' || value === 'auto'
 }
 
 /** AUTO_SEARCH_MAX_REGIONS: the most boxes 业务搜图 uses. */
@@ -85,17 +87,20 @@ export interface RecipeResult {
   classifyMs: number
 }
 
-const size = (value: unknown): number | null => {
+/** A whole number above 0, else null. */
+export const size = (value: unknown): number | null => {
   const number = asInteger(value)
   return number !== null && number > 0 ? number : null
 }
 
-const unit = (value: unknown): number | null => {
+/** A number in 0–1, else null. */
+export const unit = (value: unknown): number | null => {
   const number = asFiniteNumber(value)
   return number !== null && number >= 0 && number <= 1 ? number : null
 }
 
-function toDetection(raw: Untrusted<GdinoDetectionWire>, width: number, height: number): Detection | null {
+/** A box of a width × height image; null when it is not one (outside the image included). */
+export function toDetection(raw: Untrusted<GdinoDetectionWire>, width: number, height: number): Detection | null {
   const score = unit(raw.score)
   const box = Array.isArray(raw.box) ? raw.box.map(asFiniteNumber) : []
   if (score === null || box.length !== 4 || box.some(value => value === null)) return null
@@ -126,12 +131,14 @@ export function toDetectionResult(body: unknown): DetectionResult | null {
 /** Cosine scores can overshoot ±1 slightly in FP32. */
 const COSINE_EPSILON = 1e-6
 
-const cosine = (value: unknown): number | null => {
+/** A cosine similarity in -1–1, else null. */
+export const cosine = (value: unknown): number | null => {
   const number = asFiniteNumber(value)
   return number !== null && Math.abs(number) <= 1 + COSINE_EPSILON ? Math.min(1, Math.max(-1, number)) : null
 }
 
-function toCandidates(value: unknown): RecipeCandidate[] | null {
+/** Dishes close to an image; null when the list is not one. */
+export function toCandidates(value: unknown): RecipeCandidate[] | null {
   if (!Array.isArray(value)) return null
   const entries = untrustedList<RecipeCandidateWire>(value)
   const candidates = entries.map(raw => {
@@ -226,10 +233,26 @@ export function formatThreshold(value: number): string {
   return String(Number(value.toFixed(3)))
 }
 
-/** max_regions typed by hand: a whole number in 1–20; null when blank (the configured value); undefined when it is not one. */
-export function maxRegionsFrom(text: string): number | null | undefined {
+/** A whole number in 1–limit typed by hand; null when blank; undefined when it is not one. */
+function countFrom(text: string, limit: number): number | null | undefined {
   const trimmed = text.trim()
   if (!trimmed) return null
   const value = Number(trimmed)
-  return Number.isInteger(value) && value >= 1 && value <= MAX_REGIONS_LIMIT ? value : undefined
+  return Number.isInteger(value) && value >= 1 && value <= limit ? value : undefined
+}
+
+/** max_regions typed by hand: a whole number in 1–20; null when blank (the configured value); undefined when it is not one. */
+export function maxRegionsFrom(text: string): number | null | undefined {
+  return countFrom(text, MAX_REGIONS_LIMIT)
+}
+
+/** 业务搜图's top_k typed by hand: a whole number in 1–20; null when blank (the server's 10); undefined when it is not one. */
+export function topKFrom(text: string): number | null | undefined {
+  return countFrom(text, AUTO_TOP_K_MAX)
+}
+
+/** 业务搜图's score_threshold typed by hand: 0 (none) or 0.30–1; null when blank (the server's 0.55); undefined when it is not one. */
+export function scoreThresholdFrom(text: string): number | null | undefined {
+  const value = thresholdFrom(text)
+  return typeof value === 'number' && value !== 0 && value < SCORE_MIN ? undefined : value
 }

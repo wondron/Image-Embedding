@@ -2,8 +2,29 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Query, Request, UploadFile
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 
+from app.schemas.auto_search import (
+    GLOBAL_FALLBACK_DOC,
+    MACHINE_INFO_DOC,
+    MACHINE_INFO_MAX_LENGTH,
+    SCENE_DOC,
+    SCORE_THRESHOLD_DOC,
+    TOP_K_DEFAULT,
+    TOP_K_DOC,
+    TOP_K_MAX,
+    TRACE_ID_DOC,
+)
+from app.schemas.auto_search_trace import (
+    BOX_THRESHOLD_DOC,
+    CAPTION_DOC,
+    MAX_REGIONS_DOC,
+    RECIPE_THRESHOLD_DOC,
+    TEXT_THRESHOLD_DOC,
+    AutoSearchTraceOverrides,
+    AutoSearchTraceResponse,
+    AutoSearchTraceUrlRequest,
+)
 from app.schemas.tools import (
     RECIPE_TOP_K_DEFAULT,
     RECIPE_TOP_K_MAX,
@@ -12,9 +33,10 @@ from app.schemas.tools import (
     RecipeToolResponse,
     SegmentResponse,
 )
-from app.api.services import tools
+from app.api.services import auto_search_trace, tools
 from app.bootstrap.state import get_application_state
 from app.core.config.settings import AUTO_SEARCH_MAX_REGIONS
+from app.core.middleware import bind_trace_id
 
 
 router = APIRouter(prefix="/api/tools", tags=["tools"])
@@ -106,6 +128,73 @@ async def recipe(
         max_regions=max_regions,
         threshold=threshold,
         top_k=top_k,
+    )
+
+
+_AUTO_SEARCH_DESCRIPTION = (
+    "按业务搜图（POST /api/search/auto/*）处理一张图，返回每一步用的参数和结果：整图搜索、目标检测、区域搜索、菜谱识别、"
+    "Global 兜底；answer 是业务搜图会返回的响应（跑的是同一份代码）。请求参数和业务搜图一样，另外可以只为这一次换检测参数"
+    "（caption、box_threshold、text_threshold、max_regions）和菜谱阈值（recipe_threshold），不动配置。"
+    "和业务搜图不同的是：整图有结果时后面几步也跑完（used=false，结果不进 answer）；每次搜自建库另外列出场景里最相近的 "
+    "top_k 张图，没过阈值的也在；检测列出全部框，没用上的带原因；菜谱识别列出每个框最相近的几道菜。"
+    "整图搜索失败时和业务搜图一样返回错误；其他步骤失败写在那一步的 status、reason 里。"
+    "只在 global_fallback=true 且都没有结果时才调用付费的 Global。"
+)
+
+
+@router.post(
+    "/auto-search/file",
+    response_model=AutoSearchTraceResponse,
+    response_model_exclude_unset=True,  # answer 和业务搜图的响应一样：只有设置了的字段
+    summary="业务搜图逐步排查（上传文件）：每一步的参数和结果",
+    description=_AUTO_SEARCH_DESCRIPTION,
+)
+async def auto_search_trace_by_file(
+    request: Request,
+    file: UploadFile = File(..., description="查询图片（JPG / PNG / WebP / BMP，最大 15 MB）"),
+    scene: str | None = Form(default=None, description=SCENE_DOC),
+    top_k: int = Form(default=TOP_K_DEFAULT, ge=1, le=TOP_K_MAX, description=TOP_K_DOC),
+    score_threshold: float | None = Form(default=None, description=SCORE_THRESHOLD_DOC),
+    global_fallback: bool = Form(default=False, description=GLOBAL_FALLBACK_DOC),
+    caption: str | None = Form(default=None, description=CAPTION_DOC),
+    box_threshold: float | None = Form(default=None, ge=0, le=1, description=BOX_THRESHOLD_DOC),
+    text_threshold: float | None = Form(default=None, ge=0, le=1, description=TEXT_THRESHOLD_DOC),
+    max_regions: int | None = Form(default=None, ge=1, le=AUTO_SEARCH_MAX_REGIONS, description=MAX_REGIONS_DOC),
+    recipe_threshold: float | None = Form(default=None, ge=0, le=1, description=RECIPE_THRESHOLD_DOC),
+    trace_id: str | None = Form(default=None, description=TRACE_ID_DOC),
+    machine_info: str | None = Form(default=None, max_length=MACHINE_INFO_MAX_LENGTH, description=MACHINE_INFO_DOC),
+) -> AutoSearchTraceResponse:
+    """multipart/form-data：和 POST /api/search/auto/file 一样的 file 和表单字段，加上换掉的配置值。"""
+    return await auto_search_trace.trace_file(
+        get_application_state(request),
+        file,
+        scene=scene,
+        top_k=top_k,
+        score_threshold=score_threshold,
+        global_fallback=global_fallback,
+        machine_info=machine_info,
+        overrides=AutoSearchTraceOverrides(
+            caption=caption,
+            box_threshold=box_threshold,
+            text_threshold=text_threshold,
+            max_regions=max_regions,
+            recipe_threshold=recipe_threshold,
+        ),
+        trace_id=bind_trace_id(request, trace_id),
+    )
+
+
+@router.post(
+    "/auto-search/url",
+    response_model=AutoSearchTraceResponse,
+    response_model_exclude_unset=True,
+    summary="业务搜图逐步排查（图片链接）：每一步的参数和结果",
+    description=_AUTO_SEARCH_DESCRIPTION + " 请求体为 JSON，未知字段返回 422。",
+)
+async def auto_search_trace_by_url(request: Request, body: AutoSearchTraceUrlRequest) -> AutoSearchTraceResponse:
+    """application/json：和 POST /api/search/auto/url 一样的请求体，加上换掉的配置值。"""
+    return await auto_search_trace.trace_url(
+        get_application_state(request), body, trace_id=bind_trace_id(request, body.trace_id)
     )
 
 

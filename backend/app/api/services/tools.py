@@ -314,10 +314,10 @@ def _recipe_detection(
     """
     image = decode(image_bytes)
     try:
-        regions, detected = find_regions(detector, image, settings)
+        regions, found = find_regions(detector, image, settings)
     except ValueError as exc:
         raise RuntimeError(str(exc)) from exc
-    return image, regions, detected
+    return image, regions, len(found)
 
 
 def _recipe_candidates(

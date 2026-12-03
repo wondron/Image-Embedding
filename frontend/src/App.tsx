@@ -50,7 +50,7 @@ import {
 } from './features/search'
 import { SearchNumControl, SEARCH_NUM_DEFAULT, type CountRange } from './features/search-num'
 
-/** 'tools': 模型工具, the backend's diagnostic model tools (POST /api/tools/gdino, /api/tools/segment, /api/tools/recipe). */
+/** 'tools': 模型工具, the backend's diagnostic model tools (POST /api/tools/gdino, /segment, /recipe, /auto-search/*). */
 type View = 'search' | 'tools' | ManagementView
 /**
  * 自建库 (POST /api/search), 现网 Global (POST /api/search/global/*), 业务搜图 (POST /api/search/auto/*:
@@ -72,8 +72,8 @@ const BATCH_TARGET_NOTES: Readonly<Record<SearchTarget, string>> = {
 
 const navigation = [
   { key: 'search' as const, name: '图搜图', icon: ScanLine, description: '全网发现，相似检索' },
-  // GroundingDINO detection, segmentation and 业务搜图's 菜谱识别 on one image (?view=tools&tool=gdino|segment|recipe)
-  { key: 'tools' as const, name: '模型工具', icon: Wrench, description: '目标检测、图像分割与菜谱识别' },
+  // GroundingDINO detection, segmentation, 业务搜图's 菜谱识别 and 业务搜图 itself step by step on one image (?view=tools&tool=gdino|segment|recipe|auto)
+  { key: 'tools' as const, name: '模型工具', icon: Wrench, description: '目标检测、图像分割、菜谱识别与业务搜图排查' },
   { key: 'library' as const, name: '图片数据', icon: Images, description: '管理你的食材图库' },
   { key: 'import' as const, name: '上传与导入', icon: UploadCloud, description: '整理图片，准备入库' },
   { key: 'tasks' as const, name: '入库任务', icon: Workflow, description: '任务进度与失败记录' },
@@ -752,7 +752,7 @@ export default function App() {
     />}
     {downloadItems && <DownloadDialog items={downloadItems} apiBase={apiBase} onClose={() => setDownloadItems(null)} />}
     {settingsOpen && <Dialog title="搜索服务连接" onClose={() => setSettingsOpen(false)}><div className="settings-content"><p>连接现有的图像搜索服务。留空时使用当前站点的接口。</p><label htmlFor="api-base">服务地址</label><input className="input" id="api-base" type="url" placeholder="默认使用站点 /api" value={apiDraft} onChange={event => setApiDraft(event.target.value)} /><small>例如 http://127.0.0.1:8320，不包含 /api 路径。跨域连接需服务端允许访问。</small>{apiDraft.trim() && !safeHttpUrl(apiDraft.trim()) && <p className="inline-error">请输入 HTTP 或 HTTPS 地址。</p>}<div className="connection-info"><span className={`status-dot ${connection}`} />{connection === 'online' ? '接口可连接' : connection === 'checking' ? '正在检查连接…' : '当前未连接，请检查服务地址与后端运行状态'}<button className="text-button" onClick={() => void checkConnection()}>重新检查</button></div><div className="dialog-actions"><button className="btn btn-secondary" onClick={() => setSettingsOpen(false)}>取消</button><button className="btn btn-primary" disabled={Boolean(apiDraft.trim() && !safeHttpUrl(apiDraft.trim()))} onClick={saveSettings}><Check size={16} />保存连接</button></div></div></Dialog>}
-    {helpOpen && <Dialog title="开始使用食图" onClose={() => setHelpOpen(false)}><div className="help-content"><div><Search size={21} /><section><h3>以图搜图</h3><p>上传图片或输入可公开访问的图片直链，在自建库中检索。默认场景为「通用」（general）；可切换场景与拒识阈值后点「开始搜索」。切到「现网 Global」时可设置返回数量（1–20 条）。现网 Global 的结果（含业务搜图的 Global 兜底）可以直接存进自建库：卡片上的上传按钮或详情里的「入库并标注」先填类别、标签等标注再入库，勾选多张后「入库所选」用同一份标注一起入库；服务端先取原图，原图取不到时按缩略图从大到小依次尝试，统一存成 JPEG，来源默认记为「外部图搜」；入库后卡片标「已入库」，可在详情里继续编辑标注。「批量搜索」对队列里的每张图使用所选的搜索目标：自建库走多图搜索接口（一次请求多张，共用场景和阈值），改了目标、场景或阈值后可「全部重新搜索」。「业务搜图」走给业务方的接口：先用整图查自建库；整图没有达到阈值的结果时，用 GroundingDINO 在查询图里检测到的区域分别查自建库（结果卡标「自建 · 区域」，详情里能看到是哪个区域），服务端开启菜谱识别时同时识别这些区域里的菜名（作为一条标「菜谱识别」的结果卡排在后面，没有图片）；都没有结果时可用现网 Global 兜底（结果卡标「Global」），返回数量对自建库和 Global 都生效。想看一张图的每个检测框识别成了什么、阈值该设多少，用「模型工具 · 菜谱识别」。空库时请先去「上传与导入」入库（PG + S3），不以 FlyB 外搜兜底为完成标准。</p></section></div><div><ArrowDownToLine size={21} /><section><h3>查看与下载</h3><p>点击结果打开详情，勾选图片后可「批量下载」。一体机场景下结果会展示加热组与食物状态（缺字段显示「—」）。</p></section></div><div><FolderOpen size={21} /><section><h3>图库与入库</h3><p>图库按场景筛选（默认 general），缩略图使用 S3 https 地址。入库时可设置类别（取自「食材管理」的类别树）、标签、描述、食物标注、来源与许可；场景按所选类别的规则预览，和规则不同的勾选入库后写成人工纳入 / 排除。单张图片可单独标注。</p></section></div><div className="help-note">相似度仅在服务返回分数时展示；结果分别显示原始类别、场景标签和图片标签。场景标签未配置时显示「未映射」。</div></div></Dialog>}
+    {helpOpen && <Dialog title="开始使用食图" onClose={() => setHelpOpen(false)}><div className="help-content"><div><Search size={21} /><section><h3>以图搜图</h3><p>上传图片或输入可公开访问的图片直链，在自建库中检索。默认场景为「通用」（general）；可切换场景与拒识阈值后点「开始搜索」。切到「现网 Global」时可设置返回数量（1–20 条）。现网 Global 的结果（含业务搜图的 Global 兜底）可以直接存进自建库：卡片上的上传按钮或详情里的「入库并标注」先填类别、标签等标注再入库，勾选多张后「入库所选」用同一份标注一起入库；服务端先取原图，原图取不到时按缩略图从大到小依次尝试，统一存成 JPEG，来源默认记为「外部图搜」；入库后卡片标「已入库」，可在详情里继续编辑标注。「批量搜索」对队列里的每张图使用所选的搜索目标：自建库走多图搜索接口（一次请求多张，共用场景和阈值），改了目标、场景或阈值后可「全部重新搜索」。「业务搜图」走给业务方的接口：先用整图查自建库；整图没有达到阈值的结果时，用 GroundingDINO 在查询图里检测到的区域分别查自建库（结果卡标「自建 · 区域」，详情里能看到是哪个区域），服务端开启菜谱识别时同时识别这些区域里的菜名（作为一条标「菜谱识别」的结果卡排在后面，没有图片）；都没有结果时可用现网 Global 兜底（结果卡标「Global」），返回数量对自建库和 Global 都生效。想看一张图的每个检测框识别成了什么、阈值该设多少，用「模型工具 · 菜谱识别」；想看业务搜图的每一步用了什么参数、为什么有或没有结果，用「模型工具 · 业务搜图」。空库时请先去「上传与导入」入库（PG + S3），不以 FlyB 外搜兜底为完成标准。</p></section></div><div><ArrowDownToLine size={21} /><section><h3>查看与下载</h3><p>点击结果打开详情，勾选图片后可「批量下载」。一体机场景下结果会展示加热组与食物状态（缺字段显示「—」）。</p></section></div><div><FolderOpen size={21} /><section><h3>图库与入库</h3><p>图库按场景筛选（默认 general），缩略图使用 S3 https 地址。入库时可设置类别（取自「食材管理」的类别树）、标签、描述、食物标注、来源与许可；场景按所选类别的规则预览，和规则不同的勾选入库后写成人工纳入 / 排除。单张图片可单独标注。</p></section></div><div className="help-note">相似度仅在服务返回分数时展示；结果分别显示原始类别、场景标签和图片标签。场景标签未配置时显示「未映射」。</div></div></Dialog>}
     {/* The one popup every page signals through notify() */}
     <StatusOverlay />
   </div></EnumCatalogProvider></SceneApiContext.Provider>

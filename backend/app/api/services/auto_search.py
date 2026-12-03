@@ -50,6 +50,9 @@ fallback.status=failed 带上原因，调用方能区分"没找到"和"兜底没
 
 「等待…」是整图搜索结束之后还要等它的时间。整图有结果时只有整图那一行和请求那一行：
 还在进行的步骤被取消，整图那一行用「已取消=」列出它们。
+
+模型工具 · 业务搜图（app.api.services.auto_search_trace）跑的就是 run_auto_search：多传一个
+AutoSearchTrace，把每一步的参数和结果记下来。
 """
 
 from __future__ import annotations
@@ -57,8 +60,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, TypeVar
 
 from starlette.concurrency import run_in_threadpool
@@ -96,6 +101,33 @@ _MESSAGES_WITH_RECIPE = {
     "empty": "自建库没有达到阈值的结果，{recipe}，Global 也没有找到结果",
     "failed": "自建库没有达到阈值的结果，{recipe}，Global 兜底失败",
 }
+
+
+@dataclass(slots=True)
+class AutoSearchTrace:
+    """一次业务搜图每一步的参数和结果：交给 run_auto_search，由它边跑边填（模型工具 · 业务搜图）。
+
+    跑的是同一份代码，返回的响应也一样，只有这几点不同：
+        整图有结果时不取消另外几步，等它们跑完（结果照样不进响应）；
+        配置取 config 而不是 runtime.config，这样可以只为这一次换检测参数和菜谱阈值；
+        整图和每个框的搜索另附场景里最相近的几张图（search_uc.execute 的 explain），菜谱识别另列每个框
+        最相近的 recipe_top_k 道菜。
+    """
+
+    config: Mapping[str, Any]
+    recipe_top_k: int
+    # 以下由 run_auto_search 填，没有走到的保持原样
+    detect_settings: AutoSearchRegionSettings | None = None
+    recipe_settings: RecipeDetectSettings | None = None
+    skipped: dict[str, str] = field(default_factory=dict)  # 没有开始的步骤（REGION_STEP / RECIPE_STEP）和原因
+    whole: dict[str, Any] = field(default_factory=dict)  # 整图搜索的响应体，带 explain
+    whole_timer: timer_tool | None = None
+    detection: Detection | None = None
+    regions: RegionOutcome | None = None
+    region_timer: timer_tool | None = None
+    recipe: RecipeOutcome | None = None
+    recipe_timer: timer_tool | None = None
+    fallback_timer: timer_tool | None = None
 
 
 def _log(level: int, message: str, trace_id: str) -> None:
@@ -143,39 +175,53 @@ async def _run_timed(timer: timer_tool, work: Callable[..., Awaitable[T]], /, *a
         timer.stop()
 
 
-def _recipe_settings(runtime: ApplicationState, trace_id: str) -> RecipeDetectSettings | None:
-    """当前的 RECIPE_DETECT_CONFIG；这一步关闭或配置段用不了时为 None。"""
+def _misconfigured(step: str, section: str, exc: ValueError, skipped: dict[str, str], trace_id: str) -> None:
+    """step 因为配置段用不了而不做：记一条警告，原因记在 skipped 里。"""
+    skipped[step] = f"{section} 配置有误 | {exc}"
+    _log(logging.WARNING, f"{step}已跳过：{skipped[step]}", trace_id)
+
+
+def _recipe_settings(config: Mapping[str, Any], skipped: dict[str, str], trace_id: str) -> RecipeDetectSettings | None:
+    """config 的 RECIPE_DETECT_CONFIG；这一步关闭或配置段用不了时为 None，原因记在 skipped 里。"""
+    name = "RECIPE_DETECT_CONFIG"
     try:
-        settings = RecipeDetectSettings.from_config(runtime.config)
+        settings = RecipeDetectSettings.from_config(config)
     except ValueError as exc:
-        _log(logging.WARNING, f"{RECIPE_STEP}已跳过：RECIPE_DETECT_CONFIG 配置有误 | {exc}", trace_id)
+        _misconfigured(RECIPE_STEP, name, exc, skipped, trace_id)
         return None
-    return settings if settings.enabled else None
+    if settings.enabled:
+        return settings
+    skipped[RECIPE_STEP] = f"没有开启（{name}.enabled 为 false）"
+    return None
 
 
 def _detect_settings(
-    runtime: ApplicationState, *, regions: bool, recipe: bool, trace_id: str
+    config: Mapping[str, Any], skipped: dict[str, str], *, regions: bool, recipe: bool, trace_id: str
 ) -> AutoSearchRegionSettings | None:
-    """当前的 AUTO_SEARCH_REGION_CONFIG：区域搜索的开关，以及检测的参数（菜谱识别用同一次检测，
+    """config 的 AUTO_SEARCH_REGION_CONFIG：区域搜索的开关，以及检测的参数（菜谱识别用同一次检测，
     也用这些参数）。regions：这次可以做区域搜索（有阈值：没有阈值时，只要能找到，整图就一定有
     结果）；recipe：要做菜谱识别。两步都不做，或者配置段用不了时为 None；用不了时为会用到它的
-    每一步记一条警告。
+    每一步记一条警告。不做的那一步的原因记在 skipped 里。
     """
+    if not regions:
+        skipped[REGION_STEP] = "score_threshold=0，只要库里有图，整图就一定有结果"
     if not (regions or recipe):
         return None
     name = "AUTO_SEARCH_REGION_CONFIG"
     try:
-        settings = AutoSearchRegionSettings.from_config(runtime.config)
+        settings = AutoSearchRegionSettings.from_config(config)
     except ValueError as exc:
         for step, uses in ((REGION_STEP, regions), (RECIPE_STEP, recipe)):
             if uses:
-                _log(logging.WARNING, f"{step}已跳过：{name} 配置有误 | {exc}", trace_id)
+                _misconfigured(step, name, exc, skipped, trace_id)
         return None
+    if regions and not settings.enabled:
+        skipped[REGION_STEP] = f"没有开启（{name}.enabled 为 false）"
     if recipe and not settings.enabled:  # 区域搜索关着，from_config 没有检查检测参数
         try:
             settings.check()
         except ValueError as exc:
-            _log(logging.WARNING, f"{RECIPE_STEP}已跳过：{name} 配置有误 | {exc}", trace_id)
+            _misconfigured(RECIPE_STEP, name, exc, skipped, trace_id)
             return None
     return settings
 
@@ -306,18 +352,22 @@ async def run_auto_search(
     trace_id: str,
     input_label: str,
     timer: timer_tool | None = None,
+    trace: AutoSearchTrace | None = None,
 ) -> dict[str, Any]:
     """image_bytes：查询图（上传的或下载好的），各通道共用。
 
     timer：路由的计时器，这里在上面记录请求的几步：整图搜索；整图没有结果时，等待区域搜索 /
     等待菜谱识别（整图搜索结束后还要等它的时间）和 Global兜底。各步骤自己的阶段写在它们
     各自的那一行里（见模块说明）；路由负责写出请求的耗时行。
+    trace：模型工具 · 业务搜图用，每一步的参数和结果记在上面（见 AutoSearchTrace）。
     """
     timer = timer or timer_tool()
     stack = require_retrieval(runtime)
-    recipe_settings = _recipe_settings(runtime, trace_id)
+    config = runtime.config if trace is None else trace.config
+    skipped: dict[str, str] = {} if trace is None else trace.skipped
+    recipe_settings = _recipe_settings(config, skipped, trace_id)
     detect_settings = _detect_settings(
-        runtime, regions=score_threshold != 0, recipe=recipe_settings is not None, trace_id=trace_id
+        config, skipped, regions=score_threshold != 0, recipe=recipe_settings is not None, trace_id=trace_id
     )
     searching_regions = detect_settings is not None and detect_settings.enabled and score_threshold != 0
     # 菜谱识别：开着、检测参数能用时才做；模型没有就绪时这一步的答案就是「已跳过」
@@ -338,19 +388,21 @@ async def run_auto_search(
     if searching_regions:
         regions = asyncio.create_task(_run_timed(
             region_timer, run_region_search, stack, detection,
-            scene=scene, top_k=top_k, score_threshold=score_threshold, trace_id=trace_id,
+            scene=scene, top_k=top_k, score_threshold=score_threshold, trace_id=trace_id, explain=trace is not None,
         ))
     if classifier is not None:
         recognition = asyncio.create_task(_run_timed(
-            recipe_timer, run_recipe_detect, classifier, detection, threshold=recipe_settings.threshold,
+            recipe_timer, run_recipe_detect, classifier, detection,
+            threshold=recipe_settings.threshold, top_k=None if trace is None else trace.recipe_top_k,
         ))
     steps = ((REGION_STEP, regions), (RECIPE_STEP, recognition), (None, detection))
+    search = stack.search_uc.execute if trace is None else partial(stack.search_uc.execute, explain=True)
     found: RegionOutcome | None = None
     try:
         try:
             with _timed_step(timer, WHOLE_STEP) as whole:
                 local = await run_in_threadpool(
-                    stack.search_uc.execute,
+                    search,
                     image_bytes=image_bytes,
                     scene=scene,
                     top_k=top_k,
@@ -361,26 +413,34 @@ async def run_auto_search(
         except Exception as exc:
             _log_timing(logging.WARNING, f"{WHOLE_STEP}失败", whole, f"错误={_reason(exc)}", trace_id=trace_id)
             raise
-        # 整图有结果就是答案：另外几步不用等
-        cancelled = _abandon(*steps) if local["items"] else []
+        # 整图有结果就是答案：另外几步不用等（诊断时照样等它们跑完）
+        answered = bool(local["items"]) and trace is None
+        cancelled = _abandon(*steps) if answered else []
         _log_timing(
             logging.INFO, f"{WHOLE_STEP}完成", whole, f"结果={len(local['items'])}",
             *((f"已取消={'、'.join(cancelled)}",) if cancelled else ()),
             trace_id=trace_id,
         )
         # 整图没有结果：另外两步就是答案。按固定的顺序等它们、写它们那一行，不管谁先结束
-        if not local["items"] and regions is not None:
+        if not answered and regions is not None:
             with timer.step(f"等待{REGION_STEP}"):
                 found = await regions
             _log_regions(found, region_timer, trace_id)
-        if not local["items"] and recognition is not None:
+        if not answered and recognition is not None:
             with timer.step(f"等待{RECIPE_STEP}"):
                 recipe = await recognition
-        if not local["items"] and recipe is not None:
+        if not answered and recipe is not None:
             _log_recipe(recipe, recipe_timer, recipe_settings.threshold, trace_id)
     except BaseException:
         _abandon(*steps)
         raise
+
+    if trace is not None:
+        trace.detect_settings, trace.recipe_settings = detect_settings, recipe_settings
+        trace.whole, trace.whole_timer = local, whole
+        trace.detection = None if detection is None else await detection  # 用到它的步骤都结束了，它也结束了
+        trace.regions, trace.region_timer = found, region_timer
+        trace.recipe, trace.recipe_timer = recipe, recipe_timer
 
     body: dict[str, Any] = {"ok": True, "trace_id": trace_id, "scene": local["scene"]}
     heating = bool(local.get("outputs_heating"))
@@ -398,6 +458,8 @@ async def run_auto_search(
     else:
         try:
             with _timed_step(timer, GLOBAL_STEP) as fallback:
+                if trace is not None:
+                    trace.fallback_timer = fallback
                 answer = await run_predict(
                     runtime=runtime,
                     img_bytes=image_bytes,

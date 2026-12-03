@@ -125,6 +125,8 @@ GroundingDINO 在启动时按 `GROUNDINGDINO_CONFIG` 加载，`model_path` 指�
 
 菜谱识别工具（`POST /api/tools/recipe`，前端「模型工具 · 菜谱识别」）把业务搜图的菜谱识别一步步摊开：和业务搜图用同一个 GroundingDINO 实例、同样的检测参数（`AUTO_SEARCH_REGION_CONFIG`，请求可以换 `text_range`、两个阈值和 `max_regions`）和同样的取框、裁剪，返回每个框的裁剪图在底库里最相近的几道菜（`top_k`，默认 5）和相似度、按 `RECIPE_DETECT_CONFIG.threshold`（请求可以换 `threshold`）哪些框过了阈值、业务搜图会给出的菜名，另附整张图的识别结果作对比（业务搜图只识别检测框）。前端拿到相似度后在浏览器里拖动阈值重新判断，不用重新调用；调好后改 `RECIPE_DETECT_CONFIG.threshold`。菜谱识别模型或 GroundingDINO 没有加载、`AUTO_SEARCH_REGION_CONFIG` 用不了时返回 503。业务搜图结果里，区域搜索的结果卡标「自建 · 区域」，详情里在查询图上画出搜到它的那个框；菜谱识别的结果卡能把查询图带到这个工具。
 
+业务搜图排查（`POST /api/tools/auto-search/file`、`/api/tools/auto-search/url`，前端「模型工具 · 业务搜图」，`?view=tools&tool=auto`）按业务搜图接口跑一遍一张图（上传或图片链接），把每一步用的参数和结果都列出来，用来找「为什么是这些结果、为什么没有结果」：整图搜索（场景、阈值、模型版本，以及场景里最相近的 `top_k` 张图，没过阈值的也在，写明差多少）、目标检测（全部检测框，没用上的写明原因）、区域搜索（每个框最相近的图各去了哪里）、菜谱识别（每个框最相近的几道菜和阈值）、Global 兜底，最后是业务搜图会返回的响应。跑的就是业务搜图的代码，所以响应和业务搜图接口一样；不同的是整图有结果时后面几步也跑完，页面上标「业务搜图不走这一步」。可以只为这一次换检测参数（`caption`、两个阈值、`max_regions`）和菜谱阈值，不动配置，试好了再改 Nacos。Global 是付费服务，默认不开，勾选后也只在都没有结果时才调用。没有数据库迁移，部署新后端后即可用。请求和响应见[数据契约 §6.6.9](docs/image-search-pg-v01-data-contract.md)。
+
 ### 换 embedding 模型
 
 模型权重随镜像发布（不挂载目录），所以换模型时镜像里要同时带新旧两个版本：

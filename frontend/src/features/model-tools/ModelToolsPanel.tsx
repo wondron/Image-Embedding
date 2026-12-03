@@ -1,15 +1,20 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react'
-import { ChefHat, Crosshair, ImageIcon, LoaderCircle, Play, Scissors, Upload, UploadCloud, X, type LucideIcon } from 'lucide-react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { ChefHat, Crosshair, ImageIcon, Link2, LoaderCircle, Play, Scissors, SearchCheck, Upload, UploadCloud, X, type LucideIcon } from 'lucide-react'
 import { ImageFilePicker } from '../../components/ImageFilePicker'
+import { useImageCascade } from '../../entities/image'
+import { apiRoot } from '../../shared/api'
+import { isImeComposing, safeHttpUrl } from '../../shared/lib'
 import { EmptyState, notify } from '../../shared/ui'
-import { detectObjects, recognizeRecipes, segmentImage } from './api'
+import { useSceneSelection } from '../scene-catalog'
+import { detectObjects, recognizeRecipes, segmentImage, traceAutoSearch } from './api'
+import { AutoSearchFields, BLANK_AUTO_DRAFT, readAutoDraft, type AutoDraft } from './AutoSearchFields'
+import { AutoSearchView } from './AutoSearchView'
+import type { AutoTrace } from './autoTrace'
+import { BLANK_DRAFT, DetectFields, readDraft, type DetectDraft } from './DetectFields'
 import { DetectionView } from './DetectionView'
 import { RecipeView } from './RecipeView'
 import { SegmentationView } from './SegmentationView'
-import {
-  MAX_REGIONS_LIMIT, captionFrom, isToolKey, maxRegionsFrom, thresholdFrom,
-  type DetectionResult, type RecipeResult, type SegmentResult, type ToolKey,
-} from './model'
+import { isToolKey, type DetectionResult, type RecipeResult, type SegmentResult, type ToolKey } from './model'
 import './model-tools.css'
 
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/bmp']
@@ -34,29 +39,10 @@ const TOOLS: readonly Tool[] = [
   { key: 'gdino', label: '目标检测', icon: Crosshair, title: 'GroundingDINO：按文字在图里找目标（POST /api/tools/gdino）', endpoint: 'POST /api/tools/gdino', run: '开始检测', running: '正在检测…', failed: '目标检测失败', result: '检测结果' },
   { key: 'segment', label: '图像分割', icon: Scissors, title: '分割模型：每个像素属于哪一类（POST /api/tools/segment）', endpoint: 'POST /api/tools/segment', run: '开始分割', running: '正在分割…', failed: '图像分割失败', result: '分割结果' },
   { key: 'recipe', label: '菜谱识别', icon: ChefHat, title: '业务搜图的菜谱识别：GroundingDINO 找框，每个框交给菜谱识别模型（POST /api/tools/recipe）', endpoint: 'POST /api/tools/recipe', run: '开始识别', running: '正在识别…', failed: '菜谱识别失败', result: '识别结果' },
+  { key: 'auto', label: '业务搜图', icon: SearchCheck, title: '按业务搜图接口跑一遍，列出每一步用的参数和结果（POST /api/tools/auto-search/file、/url）', endpoint: 'POST /api/tools/auto-search', run: '开始排查', running: '正在逐步运行…', failed: '业务搜图失败', result: '每一步的参数和结果' },
 ]
 
-/** The detection parameters as typed: blank means the configured value. */
-interface DetectDraft {
-  caption: string
-  box: string
-  text: string
-  maxRegions: string
-}
-
-const BLANK_DRAFT: DetectDraft = { caption: '', box: '', text: '', maxRegions: '' }
-
-/** A draft read: undefined where a value is typed wrong. */
-function readDraft(draft: DetectDraft) {
-  return {
-    caption: captionFrom(draft.caption),
-    boxThreshold: thresholdFrom(draft.box),
-    textThreshold: thresholdFrom(draft.text),
-    maxRegions: maxRegionsFrom(draft.maxRegions),
-  }
-}
-
-/** ?view=tools&tool=gdino|segment|recipe */
+/** ?view=tools&tool=gdino|segment|recipe|auto */
 function initialTool(): ToolKey {
   try {
     const requested = new URLSearchParams(window.location.search).get('tool')
@@ -66,57 +52,11 @@ function initialTool(): ToolKey {
 }
 
 /**
- * What GroundingDINO is asked: the caption, its two thresholds and, for 菜谱识别, how many boxes.
- * Blank fields take `section`'s values (GROUNDINGDINO_CONFIG for 目标检测, AUTO_SEARCH_REGION_CONFIG —
- * what 业务搜图 detects with — for 菜谱识别).
- */
-function DetectFields({ draft, onChange, section, withMaxRegions }: {
-  draft: DetectDraft
-  onChange: (draft: DetectDraft) => void
-  section: string
-  withMaxRegions?: boolean
-}) {
-  const ids = { caption: useId(), captionHint: useId(), box: useId(), text: useId(), maxRegions: useId(), thresholdHint: useId() }
-  const read = readDraft(draft)
-  const set = (key: keyof DetectDraft) => (event: ChangeEvent<HTMLInputElement>) => onChange({ ...draft, [key]: event.target.value })
-  return <div className="mt-block mt-params">
-    <div className="mt-field">
-      <label htmlFor={ids.caption}>检测什么</label>
-      <input id={ids.caption} className="input" value={draft.caption} placeholder="如 food . plate . bowl" aria-describedby={ids.captionHint} onChange={set('caption')} />
-      <small id={ids.captionHint}>多个类别用「.」或逗号隔开；留空时用 {section}.caption{withMaxRegions ? '（业务搜图检测用的）' : ''}。</small>
-    </div>
-    <div className="mt-thresholds">
-      <div className="mt-field">
-        <label htmlFor={ids.box}>box_threshold</label>
-        <input id={ids.box} className="input" type="number" inputMode="decimal" min={0} max={1} step={0.05} placeholder="配置值"
-          value={draft.box} aria-invalid={read.boxThreshold === undefined} aria-describedby={ids.thresholdHint} onChange={set('box')} />
-      </div>
-      <div className="mt-field">
-        <label htmlFor={ids.text}>text_threshold</label>
-        <input id={ids.text} className="input" type="number" inputMode="decimal" min={0} max={1} step={0.05} placeholder="配置值"
-          value={draft.text} aria-invalid={read.textThreshold === undefined} aria-describedby={ids.thresholdHint} onChange={set('text')} />
-      </div>
-      {withMaxRegions && <div className="mt-field">
-        <label htmlFor={ids.maxRegions}>max_regions</label>
-        <input id={ids.maxRegions} className="input" type="number" inputMode="numeric" min={1} max={MAX_REGIONS_LIMIT} step={1} placeholder="配置值"
-          value={draft.maxRegions} aria-invalid={read.maxRegions === undefined} aria-describedby={ids.thresholdHint} onChange={set('maxRegions')} />
-      </div>}
-    </div>
-    <small id={ids.thresholdHint} className="mt-hint">
-      box_threshold：框的置信度低于它就不要；text_threshold：caption 里的词和框的匹配度高过它，才算这个框的词。
-      {withMaxRegions && 'max_regions：最多识别几个框（按置信度从高到低，边长小于 16 像素的框不算）。菜谱阈值在结果里调。'}
-      留空用配置值，结果里写着实际用的值。
-    </small>
-    {(read.boxThreshold === undefined || read.textThreshold === undefined) && <p className="mg-form-error" role="alert">阈值要在 0～1 之间。</p>}
-    {withMaxRegions && read.maxRegions === undefined && <p className="mg-form-error" role="alert">max_regions 要是 1～{MAX_REGIONS_LIMIT} 的整数。</p>}
-  </div>
-}
-
-/**
  * 模型工具: calls the backend's diagnostic model tools on one image — GroundingDINO (the detector of
- * 业务搜图's region search and 菜谱识别), the segmentation model, and 业务搜图's 菜谱识别 itself, box
- * by box. Segmentation asks for the mask only (output_vis=false); the page draws it over the image
- * in several ways. `initialFile`: the image to start with (a 业务搜图 query opened here).
+ * 业务搜图's region search and 菜谱识别), the segmentation model, 业务搜图's 菜谱识别 box by box, and
+ * 业务搜图 itself step by step. Segmentation asks for the mask only (output_vis=false); the page draws
+ * it over the image in several ways. The tools share the image; 业务搜图 also takes an image link, as its
+ * interface does. `initialFile`: the image to start with (a 业务搜图 query opened here).
  */
 export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: string; initialFile?: File | null }) {
   const [tool, setTool] = useState<ToolKey>(initialTool)
@@ -130,6 +70,12 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
   const [recipe, setRecipe] = useState<RecipeResult | null>(null)
   /** The recipe threshold tried on the results; null: the configured one. Kept across images. */
   const [recipeThreshold, setRecipeThreshold] = useState<number | null>(null)
+  /** 业务搜图 only: the shared image, or a link the server downloads. */
+  const [source, setSource] = useState<'file' | 'link'>('file')
+  const [link, setLink] = useState('')
+  const [autoDraft, setAutoDraft] = useState<AutoDraft>(BLANK_AUTO_DRAFT)
+  const [trace, setTrace] = useState<AutoTrace | null>(null)
+  const linkId = useId()
   const [busy, setBusy] = useState<ToolKey | null>(null)
   const request = useRef<AbortController | null>(null)
 
@@ -148,14 +94,25 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
   }, [file])
   useEffect(() => () => request.current?.abort(), [])
 
+  const setScene = useCallback((scene: string) => setAutoDraft(draft => ({ ...draft, scene })), [])
+  const scenes = useSceneSelection(autoDraft.scene, setScene, apiBase)
   const gdinoParams = readDraft(gdinoDraft)
   const recipeParams = readDraft(recipeDraft)
+  const autoParams = readAutoDraft(autoDraft)
   const paramsValid = tool === 'gdino'
     ? gdinoParams.boxThreshold !== undefined && gdinoParams.textThreshold !== undefined
     : tool === 'recipe'
       ? recipeParams.boxThreshold !== undefined && recipeParams.textThreshold !== undefined && recipeParams.maxRegions !== undefined
-      : true
+      : tool === 'auto' ? autoParams !== null && scenes.selectionValid : true
   const current = TOOLS.find(item => item.key === tool)!
+  const byLink = tool === 'auto' && source === 'link'
+  const linkUrl = safeHttpUrl(link)
+  /** What the tool is called with: the shared image, or 业务搜图's link. */
+  const query: File | string | null = byLink ? linkUrl : file
+  // The browser shows the link itself; once the server has fetched it, the API's copy stands in when the host refuses
+  const linkImage = useImageCascade(!linkUrl ? [] : trace?.image.source === 'url'
+    ? [linkUrl, `${apiRoot(apiBase)}/api/images/download?url=${encodeURIComponent(linkUrl)}`]
+    : [linkUrl])
 
   function cancel() {
     request.current?.abort()
@@ -167,6 +124,14 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
     setDetection(null)
     setSegmentation(null)
     setRecipe(null)
+    setTrace(current => (current?.image.source === 'url' ? current : null)) // a link's trace is not about the image
+  }
+
+  /** Another link, or the link instead of the image: what 业务搜图 said about the previous query goes. */
+  function changeQuery(change: () => void) {
+    if (busy === 'auto') cancel()
+    setTrace(null)
+    change()
   }
 
   /** A new image: the results of the previous one go. */
@@ -186,7 +151,7 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
   }
 
   async function run() {
-    if (!file || busy || !paramsValid) return
+    if (!query || busy || !paramsValid) return
     const which = tool
     const controller = new AbortController()
     request.current = controller
@@ -194,15 +159,20 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
     const timer = window.setTimeout(() => controller.abort(), TIMEOUT_MS)
     const options = { baseUrl: apiBase, signal: controller.signal }
     try {
-      if (which === 'gdino') {
+      if (which === 'auto') {
+        const result = await traceAutoSearch(query, autoParams!, options)
+        if (request.current === controller) setTrace(result)
+      } else if (typeof query === 'string') {
+        return // only 业务搜图 takes a link
+      } else if (which === 'gdino') {
         const { caption, boxThreshold, textThreshold } = gdinoParams
-        const result = await detectObjects(file, { caption, boxThreshold, textThreshold }, options)
+        const result = await detectObjects(query, { caption, boxThreshold, textThreshold }, options)
         if (request.current === controller) setDetection(result)
       } else if (which === 'recipe') {
-        const result = await recognizeRecipes(file, recipeParams, options)
+        const result = await recognizeRecipes(query, recipeParams, options)
         if (request.current === controller) setRecipe(result)
       } else {
-        const result = await segmentImage(file, options)
+        const result = await segmentImage(query, options)
         if (request.current === controller) setSegmentation(result)
       }
     } catch (cause) {
@@ -214,7 +184,8 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
     }
   }
 
-  const view = !preview ? null
+  const view = tool === 'auto' ? (trace && <AutoSearchView key={trace.traceId} trace={trace} imageUrl={byLink ? linkImage.src ?? '' : preview} apiBase={apiBase} />)
+    : !preview ? null
     : tool === 'gdino' ? (detection && <DetectionView result={detection} imageUrl={preview} />)
     : tool === 'recipe' ? (recipe && <RecipeView result={recipe} imageUrl={preview} threshold={recipeThreshold} onThresholdChange={setRecipeThreshold} />)
     : (segmentation && <SegmentationView result={segmentation} imageUrl={preview} />)
@@ -222,14 +193,27 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
     <section className="mt-controls mg-panel" aria-label="调用参数">
       <div className="mt-block">
         <h2>图片</h2>
-        <div className={`upload-area ${dragging ? 'is-dragging' : ''} ${file ? 'has-image' : ''}`}
+        {tool === 'auto' && <div className="segmented" aria-label="查询方式">
+          <button type="button" className={byLink ? '' : 'selected'} aria-pressed={!byLink} onClick={() => { if (byLink) changeQuery(() => setSource('file')) }}><Upload size={14} />本地上传</button>
+          <button type="button" className={byLink ? 'selected' : ''} aria-pressed={byLink} onClick={() => { if (!byLink) changeQuery(() => setSource('link')) }}><Link2 size={14} />图片链接</button>
+        </div>}
+        {byLink ? <div className="url-input-area">
+          <label className="sr-only" htmlFor={linkId}>图片地址</label>
+          <input id={linkId} className="input" type="url" placeholder="https://example.com/image.jpg" value={link}
+            onChange={event => { const next = event.target.value; changeQuery(() => setLink(next)) }}
+            onKeyDown={event => { if (event.key === 'Enter' && !isImeComposing(event)) void run() }} />
+          <p>由服务端下载，只允许公网地址，不超过 15 MB。</p>
+          {linkUrl && (linkImage.src
+            ? <img key={linkImage.src} className="mt-link-preview" src={linkImage.src} alt="图片链接的预览" referrerPolicy="no-referrer" decoding="async" onLoad={linkImage.onLoad} onError={linkImage.onError} />
+            : <p className="mt-hint" role="status">浏览器加载不出这个链接的预览，不影响服务端下载。</p>)}
+        </div> : <div className={`upload-area ${dragging ? 'is-dragging' : ''} ${file ? 'has-image' : ''}`}
           onDragOver={event => { event.preventDefault(); setDragging(true) }}
           onDragLeave={() => setDragging(false)}
           onDrop={event => { event.preventDefault(); setDragging(false); choose(event.dataTransfer.files[0]) }}>
           {file && preview ? <>
             <img className="query-preview" src={preview} alt="选中的图片" decoding="async" />
             <div className="selected-file-info">
-              <b>{file.name}</b><span>{(file.size / 1024).toFixed(0)} KB · 三个工具共用这张图</span>
+              <b>{file.name}</b><span>{(file.size / 1024).toFixed(0)} KB · 各工具共用这张图</span>
               <ImageFilePicker className="replace-image" label="选择图片" onFiles={files => choose(files[0])}><Upload size={13} />更换图片</ImageFilePicker>
             </div>
             <button type="button" className="remove-image" aria-label="移除图片" onClick={clear}><X size={15} /></button>
@@ -237,12 +221,12 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
             <span className="upload-icon"><UploadCloud size={25} strokeWidth={1.3} /></span>
             <span className="upload-copy"><b>点击上传，或拖拽图片至此</b><small>JPG、PNG、WebP、BMP，不超过 15 MB</small></span>
           </ImageFilePicker>}
-        </div>
+        </div>}
       </div>
 
       <div className="mt-block">
         <h2>工具</h2>
-        <div className="segmented" aria-label="选择工具">
+        <div className="segmented mt-tools" aria-label="选择工具">
           {TOOLS.map(({ key, label, icon: Icon, title }) => <button type="button" key={key} title={title}
             className={tool === key ? 'selected' : ''} aria-pressed={tool === key} onClick={() => setTool(key)}>
             <Icon size={14} />{label}
@@ -255,14 +239,15 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
         <div className="mt-block">
           <p className="mt-hint">和业务搜图的菜谱识别一样：GroundingDINO 在图里找框（参数取 AUTO_SEARCH_REGION_CONFIG），每个框裁出来交给菜谱识别模型，和底库最相近的菜相似度高于阈值才算识别出这道菜。另附整张图的识别结果作对比。</p>
         </div>
-        <DetectFields draft={recipeDraft} onChange={setRecipeDraft} section="AUTO_SEARCH_REGION_CONFIG" withMaxRegions />
+        <DetectFields draft={recipeDraft} onChange={setRecipeDraft} section="AUTO_SEARCH_REGION_CONFIG" withMaxRegions note="菜谱阈值在结果里调。" />
       </>}
+      {tool === 'auto' && <AutoSearchFields draft={autoDraft} onChange={setAutoDraft} />}
       {tool === 'segment' && <div className="mt-block">
         <p className="mt-hint">只向服务端要 mask（output_vis=false），叠加、轮廓、抠图和并排对比都在浏览器里用原图画，切换展示方式不用重新调用。</p>
       </div>}
 
       <div className="mt-actions">
-        <button type="button" className="btn btn-primary" disabled={!file || busy !== null || !paramsValid} onClick={() => void run()}>
+        <button type="button" className="btn btn-primary" disabled={!query || busy !== null || !paramsValid} onClick={() => void run()}>
           {busy === tool ? <LoaderCircle size={15} className="spin" /> : <Play size={15} />}{busy === tool ? current.running : current.run}
         </button>
         {busy && <button type="button" className="text-button" onClick={() => { cancel(); notify.info('已取消这次调用。') }}>取消</button>}
@@ -274,11 +259,13 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
       {view
         ? view
         : busy === tool ? <p className="mt-loading" role="status"><LoaderCircle size={15} className="spin" aria-hidden />{current.running}</p>
-        : <EmptyState icon={file ? current.icon : ImageIcon}
-            title={file ? `还没有${current.label}结果` : '先选一张图片'}
-            description={file
-              ? `点「${current.run}」调用 ${current.endpoint}。`
-              : '目标检测用 GroundingDINO 按文字在图里找框（和业务搜图的区域搜索是同一个模型），图像分割给出每个像素的类别，菜谱识别按业务搜图的做法给每个检测框识别菜名。'} />}
+        : <EmptyState icon={query ? current.icon : ImageIcon}
+            title={query ? `还没有${current.label}结果` : byLink ? '先填一个图片链接' : '先选一张图片'}
+            description={query
+              ? `点「${current.run}」调用 ${current.endpoint}${tool === 'auto' ? (byLink ? '/url' : '/file') : ''}。`
+              : tool === 'auto'
+                ? '按业务搜图接口跑一遍这张图，列出整图搜索、目标检测、区域搜索、菜谱识别和 Global 兜底各用了什么参数、得到什么，没有结果时差在哪里。'
+                : '目标检测用 GroundingDINO 按文字在图里找框（和业务搜图的区域搜索是同一个模型），图像分割给出每个像素的类别，菜谱识别按业务搜图的做法给每个检测框识别菜名，业务搜图列出接口每一步的参数和结果。'} />}
     </section>
   </section>
 }

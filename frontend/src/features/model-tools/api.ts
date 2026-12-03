@@ -1,4 +1,6 @@
-import { ApiError, requestJsonResult, type ApiLabels } from '../../shared/api'
+import { toApiSceneCode } from '../../entities/scene'
+import { ApiError, requestJsonResult, type ApiLabels, type AutoSearchTraceUrlRequestWire } from '../../shared/api'
+import { toAutoTrace, type AutoTrace } from './autoTrace'
 import {
   toDetectionResult, toRecipeResult, toSegmentResult, type DetectionResult, type RecipeResult, type SegmentResult,
 } from './model'
@@ -7,6 +9,7 @@ const label = (action: string): ApiLabels => ({ service: '模型工具服务', e
 const DETECT = label('目标检测')
 const SEGMENT = label('图像分割')
 const RECIPE = label('菜谱识别')
+const AUTO = label('业务搜图')
 
 /** How many close dishes the page lists per box (the server allows 1–10). */
 export const RECIPE_TOP_K = 5
@@ -81,6 +84,54 @@ export async function recognizeRecipes(
   const recipe = toRecipeResult(result.body)
   if (!recipe) throw unreadable(result.status, result.traceId)
   return recipe
+}
+
+export interface AutoTraceParams {
+  scene: string
+  /** null: the server's 10. */
+  topK: number | null
+  /** null: the server's 0.55; 0: no threshold. */
+  scoreThreshold: number | null
+  globalFallback: boolean
+  /** The rest replace configured values for this call only; null: the configured value (AUTO_SEARCH_REGION_CONFIG). */
+  caption: string | null
+  boxThreshold: number | null
+  textThreshold: number | null
+  maxRegions: number | null
+  /** null: RECIPE_DETECT_CONFIG.threshold. */
+  recipeThreshold: number | null
+}
+
+/**
+ * POST /api/tools/auto-search/file (multipart) or /url (JSON; the server downloads the link): 业务搜图 run
+ * once, with what each step was given and what it found. `query`: the image, or its link.
+ */
+export async function traceAutoSearch(
+  query: File | string, params: AutoTraceParams, { baseUrl, signal }: ToolRequestOptions = {},
+): Promise<AutoTrace> {
+  const given: Omit<AutoSearchTraceUrlRequestWire, 'image_url'> = {
+    scene: toApiSceneCode(params.scene),
+    global_fallback: params.globalFallback,
+    ...(params.topK !== null ? { top_k: params.topK } : {}),
+    ...(params.scoreThreshold !== null ? { score_threshold: params.scoreThreshold } : {}),
+    ...(params.caption !== null ? { caption: params.caption } : {}),
+    ...(params.boxThreshold !== null ? { box_threshold: params.boxThreshold } : {}),
+    ...(params.textThreshold !== null ? { text_threshold: params.textThreshold } : {}),
+    ...(params.maxRegions !== null ? { max_regions: params.maxRegions } : {}),
+    ...(params.recipeThreshold !== null ? { recipe_threshold: params.recipeThreshold } : {}),
+  }
+  let result
+  if (typeof query === 'string') {
+    const json: AutoSearchTraceUrlRequestWire = { image_url: query, ...given }
+    result = await requestJsonResult('/api/tools/auto-search/url', { baseUrl, signal, method: 'POST', json, labels: AUTO })
+  } else {
+    const form = imageForm(query)
+    for (const [name, value] of Object.entries(given)) form.append(name, String(value))
+    result = await requestJsonResult('/api/tools/auto-search/file', { baseUrl, signal, method: 'POST', form, labels: AUTO })
+  }
+  const trace = toAutoTrace(result.body)
+  if (!trace) throw unreadable(result.status, result.traceId)
+  return trace
 }
 
 /**

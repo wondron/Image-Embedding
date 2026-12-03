@@ -452,6 +452,7 @@ CREATE EXTENSION IF NOT EXISTS ltree;
 | **Index** `POST /api/index` | 本地 path 入库、scenes JSON、BIGINT id | 收字节或可拉 URL → 算 sha256/uuid → 写 S3 → 写 `images` → embed → upsert **current** collection；场景经规则/`image_scenes`；**无 path**。**2026-11-11**：multipart / JSON 另可传 `label_status`（`auto`/`verified`，要有类别）、`source_type`、`license`（取值见 `/api/enums`，不传为 `user_upload` / `unknown`）；`indexed[].created` 为 `false` 表示相同图片此前已入库、沿用首次的标注 |
 | **Search** `POST /api/search` | `scene` 默认 `normal`；拒识；仅 normal 空→FlyB | `scene` 改为默认 **`general`**（A5）；按 payload `scenes` 过滤；场景标签投票；`outputs_heating` 附加字段；**`score_threshold` 沿用 MVP（A6）**；自建空 → **`source=empty`**；**FlyB 编排 OUT OF SCOPE（A4 / M0）** |
 | **业务搜图** `POST /api/search/auto/file`、`POST /api/search/auto/url`（**2026-11-13 新增**） | 无 | 给业务方的统一入口：自建库优先，自建库没有达到阈值的结果且请求 `global_fallback=true` 时用现网 Global 兜底；`top_k`（1–20）对两个通道都生效；结果卡同 §6.1.1，`source` 为 `self` / `global` / `empty`，`fallback.status` 说明兜底情况；Global 失败不让请求失败。原 `/api/search`、`/api/search/global/*` 不变。**2026-11-16**：配置 `RECIPE_DETECT_CONFIG.enabled` 开启时并行调用菜谱识别，菜名作为一条 `source=recipe` 的结果卡并入 `items`，`source` 增加 `recipe`，每条结果卡带自己的 `source`。**同日响应格式调整**：顶层不再有 `source`、`outputs_heating`，来源只在每条结果卡的 `source`（`self` / `recipe` / `global`）上，自建库结果卡的 `details.outputs_heating` 说明是否带加热信息。**2026-11-19**：先用整图查自建库，有结果直接返回（不再附菜谱识别的结果卡）；同时启动区域搜索（GroundingDINO 检测 → 按框裁剪 → 逐个区域查自建库，`AUTO_SEARCH_REGION_CONFIG`），整图没有结果时返回区域搜索的结果和菜谱识别的结果卡。见 §6.6 |
+| **业务搜图排查** `POST /api/tools/auto-search/file`、`POST /api/tools/auto-search/url`（**2026-12-02 新增**） | 无 | 给算法和开发用，不给业务方：按业务搜图跑一次，返回每一步用的参数和结果（没过阈值的图、没用上的检测框和原因），`answer` 和业务搜图的响应一样；可以只为这一次换检测参数和菜谱阈值。只读。前端「模型工具 · 业务搜图」。见 §6.6.9 |
 | **按地址入库** `POST /api/index/url`（**2026-11-27 新增**） | 无 | 现网搜索结果直接入库：同一张图的地址（原图在前，缩略图从大到小）按顺序下载，第一张取到的默认存成 JPEG 再普通入库，`source_type` 默认 `external`；都取不到时 `INDEX_SOURCE_UNAVAILABLE` 502。见 §6.10 |
 | **多图搜索** `POST /api/search/batch/files`、`POST /api/search/batch/urls`（**2026-11-15 新增**） | 无 | 一次请求 1–30 张查询图，每张各自查自建库（服务端同时处理最多 5 张），整批共用 `scene`、`top_k`（1–50）、`score_threshold`；`results[]` 每张图一项（顺序同请求）：`ok=true` 时是它的结果卡（同 `POST /api/search`），`ok=false` 时是这张图的错误码和说明，不影响其他图片；共用参数不合法、或所有图片都因同一个服务故障失败时整个请求失败。不调用 Global。见 §6.7 |
 | **配置导入** `POST /api/categories/import`、`POST /api/scenes/import`（**2026-11-15 新增**） | 无 | 上传类别树 / 场景配置文件（页面下载的 JSON，或 `GET /api/categories`、`GET /api/scenes` 的响应体，可编辑、可只留要改的部分）：按编码 upsert，逐项走现有管理用例；`dry_run` 默认 `true` 只预览，`false` 才写入；类别不移动、不改编码、不删除；场景 `prune=true` 时删除文件里没列出的规则和场景类别，场景本身不删；响应是逐项报告（`summary` + `rows` + `not_in_file`）。见 §6.8 |
@@ -1188,6 +1189,65 @@ Global兜底完成 | global搜索 1.204s | 后处理 0.380s | 耗时 1.585s | �
 ```
 
 代码：各步骤的那一行在 `backend/app/api/services/auto_search.py`，请求那一行在 `backend/app/api/v1/auto_search.py`；请求到达的时间由 `TraceIdMiddleware`（`backend/app/core/middleware.py`）记下。
+
+### 6.6.9 逐步排查（模型工具 · 业务搜图，2026-12-02）
+
+给算法和开发排查用，不给业务方：跑一次业务搜图，返回每一步用的参数和结果。只读，不写任何数据。前端在「模型工具 · 业务搜图」。
+
+| 接口 | 请求体 |
+|---|---|
+| `POST /api/tools/auto-search/file` | `multipart/form-data`：和 `POST /api/search/auto/file` 一样的 `file` 和表单字段，加下表几项 |
+| `POST /api/tools/auto-search/url` | `application/json`：和 `POST /api/search/auto/url` 一样的字段，加下表几项；未知字段返回 422 |
+
+业务搜图接口没有下面几个参数（用的是配置值）。这里给了只对这一次生效，不改配置；不传、或 `caption` 是空白时用配置值：
+
+| 参数 | 代替的配置 |
+|---|---|
+| `caption`、`box_threshold`、`text_threshold`、`max_regions` | `AUTO_SEARCH_REGION_CONFIG` 里同名的项 |
+| `recipe_threshold` | `RECIPE_DETECT_CONFIG.threshold` |
+
+跑的就是业务搜图的代码（`run_auto_search` 多带一个 `AutoSearchTrace`），所以响应里的 `answer` 和业务搜图接口返回的一样。和业务搜图不同的只有：
+
+1. 整图有结果时，目标检测、区域搜索和菜谱识别也跑完（业务搜图会取消它们），这几步的 `used` 为 `false`，结果不进 `answer`。
+2. 每次搜自建库多查一次：同一个向量不设阈值再查，列出场景里最相近的 `top_k` 张图。带阈值的那次查询照旧。多查的时间不算在 `embedding推理`、`vector搜索`、`后处理` 里，但算在请求的 `整图搜索`、`区域检索` 和总耗时里。
+3. 检测列出 GroundingDINO 给出的全部框（已经过 NMS 和去容器框）；菜谱识别列出每个框最相近的 5 道菜。
+
+响应（`AutoSearchTraceResponse`，`backend/app/schemas/auto_search_trace.py`）：
+
+| 字段 | 说明 |
+|---|---|
+| `trace_id`、`elapsed_ms`、`timing[]` | 请求 ID、总耗时、请求的各步骤（同 §6.6.8 请求那一行） |
+| `image` | 查询图：`source`（`file` / `url`）、`name`、`bytes`、服务端解码后的 `width`、`height` |
+| `request` | 收到的参数，没传的为 `null` |
+| `search` | 搜自建库实际用的参数（整图和每个框一样）：`scene`、`scene_name`、`top_k`、`score_threshold`（生效值，`0` 为不设）、`model`、`collection`、`dim`、`distance`、`encoder` |
+| `whole_image` | `results` 条数；`candidates[]`：`id`、`similarity`、`status`、`hit`（同 `POST /api/search` 的 `items[]`） |
+| `detection` | 实际用的检测参数；`detector`（`GROUNDINGDINO_CONFIG` 的 NMS、去容器框等）；`boxes[]`：`label`、`score`、`box`、`status` |
+| `region_search` | `results` 合并后的条数；`regions[]` 和 `detection.boxes` 里 `status=used` 的框一一对应：`ok`、`error`、`detail`、`elapsed_ms`、`candidates[]` |
+| `recipe` | `threshold`、`model_path`、`labels_path`、`names`；`regions[]` 同样和用到的框一一对应：`candidates[]`（菜名和相似度）、`accepted` |
+| `fallback` | `status`、`error`、`detail`（同 `answer.fallback`），`search_num`、`timeout_s`、`filter_enabled`、`filter_threshold`、`results`、`timing[]` |
+| `answer` | 业务搜图会返回的响应（§6.6.3） |
+
+`whole_image`、`detection`、`region_search`、`recipe` 都有 `status`（`done` 跑完 / `failed` 失败 / `skipped` 没有做）、`reason`（失败或没有做的原因，遮盖了密钥，最长 500 字符）、`used`、`timing[]`（这一步自己的阶段）。
+
+| `candidates[].status` | 含义 |
+|---|---|
+| `returned` | 在这一步的结果里 |
+| `below_threshold` | 相似度低于 `score_threshold` |
+| `not_found` | 过了阈值，但数据库里没有这张图，或它不在这个场景里（向量库落后于数据库，用「数据核对」查）；`hit` 为 `null` |
+| `duplicate` | 只有区域搜索：另一个框搜到同一张图且相似度更高，合并时留那一条 |
+| `over_top_k` | 只有区域搜索：合并后排在 `top_k` 之后 |
+
+| `boxes[].status` | 含义 |
+|---|---|
+| `used` | 区域搜索和菜谱识别用它，依次是 #1、#2…… |
+| `too_small` | 有一边小于 `min_side`（16）像素 |
+| `over_limit` | 按置信度排在 `max_regions` 之后 |
+
+错误：整图搜索失败、参数不合法、图片下载失败等和业务搜图一样（§6.6.4）。目标检测、区域搜索、菜谱识别失败写在那一步里，Global 失败写在 `fallback` 里，都不让请求失败。Global 只在业务搜图会兜底时（`global_fallback=true` 且都没有结果）才调用。
+
+日志：各步骤的那几行和业务搜图一样（同一个 `trace_id`），最后一行的标题是 `模型工具·业务搜图(上传文件)` / `模型工具·业务搜图(图片链接)`（logger `svc.auto_search_trace`），按标题和业务方的请求区分开。
+
+代码：路由 `backend/app/api/v1/tools.py`，编排 `backend/app/api/services/auto_search_trace.py`，测试 `backend/tests/test_auto_search_trace.py`；前端 `frontend/src/features/model-tools/`（`AutoSearchView.tsx`、`autoTrace.ts`）。
 
 
 <a id="batch-search"></a>

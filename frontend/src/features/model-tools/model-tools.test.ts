@@ -3,8 +3,8 @@ import {
   MAX_CLASSES, PALETTE, classColor, hexToRgb, maskValues, outlineRadius, paintCutout, paintMask, paintOutline, summarize,
 } from './mask'
 import {
-  captionFrom, dishNames, formatThreshold, isRecognised, isToolKey, maxRegionsFrom, thresholdFrom, toDetectionResult,
-  toRecipeResult, toSegmentResult, type RecipeRegion,
+  captionFrom, dishNames, formatThreshold, isRecognised, isToolKey, maxRegionsFrom, scoreThresholdFrom, thresholdFrom,
+  toDetectionResult, toRecipeResult, toSegmentResult, topKFrom, type RecipeRegion,
 } from './model'
 
 /** A width × height mask from rows of class ids. */
@@ -43,8 +43,16 @@ describe('model tools input', () => {
     for (const text of ['0', '21', '2.5', '-3', 'five']) expect(maxRegionsFrom(text)).toBeUndefined()
   })
 
-  it('knows the three tools and writes thresholds with three decimals at most', () => {
-    expect(['gdino', 'segment', 'recipe'].every(isToolKey)).toBe(true)
+  it('reads 业务搜图\'s top_k and score_threshold as its interface takes them; blank is the server\'s default', () => {
+    expect([topKFrom(''), topKFrom('1'), topKFrom('20')]).toEqual([null, 1, 20])
+    for (const text of ['0', '21', '1.5', 'ten']) expect(topKFrom(text)).toBeUndefined()
+    // 0 turns the threshold off; between it and 0.30 the server refuses
+    expect([scoreThresholdFrom(' '), scoreThresholdFrom('0'), scoreThresholdFrom('0.3'), scoreThresholdFrom('1')]).toEqual([null, 0, 0.3, 1])
+    for (const text of ['0.29', '1.01', '-1', 'x']) expect(scoreThresholdFrom(text)).toBeUndefined()
+  })
+
+  it('knows the four tools and writes thresholds with three decimals at most', () => {
+    expect(['gdino', 'segment', 'recipe', 'auto'].every(isToolKey)).toBe(true)
     expect(isToolKey('embedding')).toBe(false)
     expect([0.95, 0.9, 0.9256, 1, 0].map(formatThreshold)).toEqual(['0.95', '0.9', '0.926', '1', '0'])
   })

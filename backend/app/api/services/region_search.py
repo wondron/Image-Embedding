@@ -34,6 +34,9 @@ GroundingDINO 一次只处理一张图，而每个业务搜图都会启动检测
 直接离开队列，不会运行模型。工作线程无法中断，所以一次轮次持续到模型跑完为止，即使对应的
 检测在这期间被丢弃：如果改成线程去等模型自己的锁，等到之后就会为没人要的结果跑一次模型，
 每一次这样的运行都会推迟仍在等待结果的检测。区域搜索被丢弃之后，它剩下的裁剪图都不会再搜索。
+
+模型工具 · 业务搜图（app.api.services.auto_search_trace）把每一步摊开来看，另外用到：检测结果里
+GroundingDINO 给出的全部框（Detection.found，丢掉的也在）、每个框自己的搜索结果（RegionOutcome.entries）。
 """
 
 from __future__ import annotations
@@ -92,6 +95,7 @@ class Detection:
     steps: tuple[tuple[str, float], ...] = ()  # 排队 / 图像解码 / 目标检测 / 区域裁剪；失败的那一步带「失败」
     error: str | None = None  # 检测中途失败的原因
     skipped: str | None = None  # 完全没有检测的原因
+    found: list[Region] = field(default_factory=list)  # GroundingDINO 给出的全部框，按置信度从高到低；regions 是其中用到的
 
     def record(self, timer: timer_tool) -> None:
         """把检测的各步骤记到用到它的那一步的计时器上。"""
@@ -109,6 +113,7 @@ class RegionOutcome:
     searched: tuple[tuple[str, float], ...] = ()  # 区域检索里每个框的各步骤，所有框累计 (步骤, 秒数)
     error: str | None = None  # 中途停下的原因（某一步失败了）
     skipped: str | None = None  # 完全没有运行的原因
+    entries: list[dict[str, Any]] = field(default_factory=list)  # 合并前每个框的结果（search_images 的条目），按框的顺序
 
 
 def decode(image_bytes: bytes) -> np.ndarray:
@@ -132,6 +137,24 @@ def pixel_box(box: Sequence[float], *, width: int, height: int) -> tuple[int, in
     )
 
 
+def pixel_regions(
+    boxes: Sequence[Sequence[float]], scores: Sequence[float], labels: Sequence[str], *, width: int, height: int
+) -> list[Region]:
+    """GroundingDINO 的检测框换成 width x height 图片上的像素坐标（pixel_box），按置信度从高到低，一个不丢。"""
+    found = [
+        Region(str(label).strip(), float(score), pixel_box(box, width=width, height=height))
+        for box, score, label in zip(boxes, scores, labels)
+    ]
+    found.sort(key=lambda region: region.score, reverse=True)  # 稳定排序：置信度相同的保持原来的顺序
+    return found
+
+
+def too_small(region: Region) -> bool:
+    """有一边小于 MIN_REGION_SIDE：业务搜图不用这个框。"""
+    x1, y1, x2, y2 = region.box
+    return x2 - x1 < MIN_REGION_SIDE or y2 - y1 < MIN_REGION_SIDE
+
+
 def regions_of(
     boxes: Sequence[Sequence[float]],
     scores: Sequence[float],
@@ -141,23 +164,17 @@ def regions_of(
     height: int,
     limit: int,
 ) -> list[Region]:
-    """GroundingDINO 的检测框换成 width x height 图片上的像素坐标（pixel_box）；丢掉小的；
-    按置信度从高到低，最多 limit 个。
-    """
-    found = []
-    for box, score, label in zip(boxes, scores, labels):
-        x1, y1, x2, y2 = pixel_box(box, width=width, height=height)
-        if x2 - x1 < MIN_REGION_SIDE or y2 - y1 < MIN_REGION_SIDE:
-            continue
-        found.append(Region(str(label).strip(), float(score), (x1, y1, x2, y2)))
-    found.sort(key=lambda region: region.score, reverse=True)  # 稳定排序：置信度相同的保持原来的顺序
-    return found[:limit]
+    """用到的检测框：pixel_regions 里丢掉小的（too_small），按置信度从高到低，最多 limit 个。"""
+    found = pixel_regions(boxes, scores, labels, width=width, height=height)
+    return [region for region in found if not too_small(region)][:limit]
 
 
-def find_regions(detector: Any, image: np.ndarray, settings: AutoSearchRegionSettings) -> tuple[list[Region], int]:
+def find_regions(
+    detector: Any, image: np.ndarray, settings: AutoSearchRegionSettings
+) -> tuple[list[Region], list[Region]]:
     """查询图（BGR）上用到的检测框：按 settings 的 caption 和两个阈值跑 GroundingDINO，再经过
-    regions_of（像素坐标、丢掉小的、按置信度最多 max_regions 个）。另返回 GroundingDINO 给出的框数
-    （丢掉之前）。业务搜图的目标检测和 /api/tools/recipe 都用它：工具里看到的框就是业务搜图用的框。
+    regions_of（像素坐标、丢掉小的、按置信度最多 max_regions 个）。另返回 GroundingDINO 给出的全部框
+    （pixel_regions）。业务搜图的目标检测和 /api/tools/recipe 都用它：工具里看到的框就是业务搜图用的框。
     """
     boxes, scores, labels = detector.detect(
         image,
@@ -166,7 +183,10 @@ def find_regions(detector: Any, image: np.ndarray, settings: AutoSearchRegionSet
         text_threshold=settings.text_threshold,
     )
     height, width = image.shape[:2]
-    return regions_of(boxes, scores, labels, width=width, height=height, limit=settings.max_regions), len(boxes)
+    return (
+        regions_of(boxes, scores, labels, width=width, height=height, limit=settings.max_regions),
+        pixel_regions(boxes, scores, labels, width=width, height=height),
+    )
 
 
 def crop(image: np.ndarray, region: Region) -> np.ndarray:
@@ -202,7 +222,8 @@ def merge(regions: Sequence[Region], entries: Sequence[dict[str, Any]], top_k: i
     return ranked[:top_k]
 
 
-_Found = tuple[list[Region], list[np.ndarray], list[bytes]]  # 检测框、它们的裁剪图（BGR / JPEG）
+# 用到的检测框、它们的裁剪图（BGR / JPEG）、GroundingDINO 给出的全部框
+_Found = tuple[list[Region], list[np.ndarray], list[bytes], list[Region]]
 
 
 def _detect_and_crop(
@@ -215,11 +236,11 @@ def _detect_and_crop(
     with timer.step(DECODE_STEP):
         image = decode(image_bytes)
     with timer.step(DETECT_STEP):
-        regions, _ = find_regions(detector, image, settings)
+        regions, found = find_regions(detector, image, settings)
     with timer.step(CROP_STEP):
         crops = [crop(image, region) for region in regions]
         jpegs = [encode(piece) for piece in crops] if jpeg else []
-    return regions, crops, jpegs
+    return regions, crops, jpegs, found
 
 
 async def _detect_in_turn(
@@ -284,10 +305,10 @@ async def detect_regions(
         return Detection(skipped=f"GroundingDINO 未就绪：{exc.detail}")
     timer = timer_tool()
     try:
-        regions, crops, jpegs = await _detect_in_turn(runtime, detector, image_bytes, settings, timer, jpeg)
+        regions, crops, jpegs, found = await _detect_in_turn(runtime, detector, image_bytes, settings, timer, jpeg)
     except Exception as exc:
         return Detection(steps=tuple(timer.items()), error=_reason(exc))
-    return Detection(regions, crops, jpegs, steps=tuple(timer.items()))
+    return Detection(regions, crops, jpegs, steps=tuple(timer.items()), found=found)
 
 
 async def run_region_search(
@@ -299,12 +320,14 @@ async def run_region_search(
     score_threshold: float | None,
     trace_id: str,
     timer: timer_tool | None = None,
+    explain: bool = False,
 ) -> RegionOutcome:
     """等检测结果（detect_regions 的任务，要了 JPEG），搜索每个框的裁剪图、合并。失败是结果的一部分，
     不是异常：这一步的任何问题都不能让业务搜图失败。检测和菜谱识别共用：这一步被取消时，检测照常进行。
 
     timer：这次区域搜索的计时器，记录 排队 / 图像解码 / 目标检测 / 区域裁剪（检测的几步）和
     区域检索（见模块说明）。被取消时只有已经结束的几步。
+    explain：每个框的结果（entries）另附它最相近的几张图（search_images 的 explain）。
     """
     timer = timer if timer is not None else timer_tool()
     found = await asyncio.shield(detection)
@@ -325,7 +348,7 @@ async def run_region_search(
     try:
         entries = await search_images(
             stack, images, scene=scene, top_k=top_k, score_threshold=score_threshold, trace_id=trace_id,
-            timer=per_box,
+            timer=per_box, explain=explain,
         )
     except Exception as exc:  # 每个框都以同样的方式失败，而且是服务的故障
         timer.record(SEARCH_STEP, time.perf_counter() - started, failed=True)
@@ -335,5 +358,6 @@ async def run_region_search(
     failed = sum(1 for entry in entries if not entry["ok"])
     timer.record(SEARCH_STEP, time.perf_counter() - started, failed=failed == len(entries))
     return RegionOutcome(
-        hits=merge(regions, entries, top_k), regions=len(regions), failed=failed, searched=tuple(per_box.items())
+        hits=merge(regions, entries, top_k), regions=len(regions), failed=failed, searched=tuple(per_box.items()),
+        entries=entries,
     )

@@ -12,6 +12,9 @@ scene_label 为 string|null；outputs_heating 在外层结构上。
 带多张查询图的请求（POST /api/search/batch/*）先检查它们共享的内容（check：top_k、
 场景、阈值），这样有一个不合法时，在读任何图片之前请求就失败了；然后对每张图调用
 execute，从线程池里同时调用多个：用例在两次调用之间不保存状态。
+
+模型工具 · 业务搜图（app.api.services.auto_search_trace）用 execute(explain=True)：结果不变，另附这次搜索
+用的参数和场景里最相近的几张图，没过阈值的也在。
 """
 
 from __future__ import annotations
@@ -131,11 +134,13 @@ class SearchImageUseCase:
         score_threshold: float | None = None,
         trace_id: str | None = None,
         timer: timer_tool | None = None,
+        explain: bool = False,
     ) -> dict[str, Any]:
         """按查询图的字节搜索（img_url 输入由 HTTP 层下载）。
 
         timer：调用接口的计时器。embedding推理 / vector搜索 / 后处理 这几步记在上面；
         由接口写出请求的耗时行（它带着 trace_id 写日志，这里不写）。
+        explain：响应体另有 explain（_explain），其余不变；它多查的一次不算在这几步里。
         """
         timer = timer or timer_tool()
         if not image_bytes:
@@ -165,36 +170,8 @@ class SearchImageUseCase:
             if effective_t > 0.0:
                 raw_hits = [h for h in raw_hits if float(h.get("score") or 0) >= effective_t]
 
-            ids: list[str] = []
-            score_by_id: dict[str, float] = {}
-            for h in raw_hits:
-                pid = _as_id_str(h.get("id"))
-                if not pid:
-                    continue
-                ids.append(pid)
-                score_by_id[pid] = float(h.get("score") or 0.0)
-
-            rows = (self._metadata.get_active_by_ids(ids, scene=active_scene) if ids else {})
-
             heating = _outputs_heating(scene_meta)
-            labels = self._scene_labels(scene_meta, rows.values())
-
-            items: list[dict[str, Any]] = []
-            for pid in ids:
-                row = rows.get(pid) or rows.get(pid.lower())
-                if not row:
-                    continue
-                category_id = row.get("category_id")
-                mapped = labels is not None and category_id is not None
-                hit = _hit_from_row(
-                    row,
-                    score_by_id.get(pid),
-                    scene_meta=scene_meta,
-                    scene_label=labels.get(int(category_id)) if mapped else None,
-                )
-                if mapped:
-                    hit["details"].setdefault("scene_label", None)
-                items.append(hit)
+            items = [hit for _, _, hit in self._hits(scene_meta, raw_hits) if hit is not None]
 
             if items:
                 body = {"source": "self", "scene": active_scene, "outputs_heating": heating, "items": items}
@@ -207,7 +184,69 @@ class SearchImageUseCase:
                     "items": [],
                     "message": f"no local matches for scene={active_scene}",
                 }
+        if explain:
+            body["explain"] = self._explain(vector, scene_meta, effective_t, int(top_k))
         return body
+
+    def _hits(
+        self, scene_meta: dict[str, Any], raw_hits: list[dict[str, Any]]
+    ) -> list[tuple[str, float, dict[str, Any] | None]]:
+        """向量库给出的每个点对应的（图片 id, 相似度, 搜索结果），顺序不变；数据库里没有这张图，
+        或者它不在这个场景里时，搜索结果为 None。
+        """
+        found = [(pid, float(h.get("score") or 0.0)) for h in raw_hits if (pid := _as_id_str(h.get("id")))]
+        if not found:
+            return []
+        rows = self._metadata.get_active_by_ids([pid for pid, _ in found], scene=str(scene_meta["code"]))
+        labels = self._scene_labels(scene_meta, rows.values())
+
+        hits: list[tuple[str, float, dict[str, Any] | None]] = []
+        for pid, score in found:
+            row = rows.get(pid) or rows.get(pid.lower())
+            if not row:
+                hits.append((pid, score, None))
+                continue
+            category_id = row.get("category_id")
+            mapped = labels is not None and category_id is not None
+            hit = _hit_from_row(
+                row,
+                score,
+                scene_meta=scene_meta,
+                scene_label=labels.get(int(category_id)) if mapped else None,
+            )
+            if mapped:
+                hit["details"].setdefault("scene_label", None)
+            hits.append((pid, score, hit))
+        return hits
+
+    def _explain(
+        self, vector: list[float], scene_meta: dict[str, Any], effective_t: float, top_k: int
+    ) -> dict[str, Any]:
+        """这次搜索用的参数，以及场景里最相近的 top_k 张图：同一个向量不设阈值再查一次，所以没过
+        阈值的也在。每张图的 status 是它的去向：
+
+            returned         在结果里
+            below_threshold  相似度低于阈值
+            not_found        过了阈值，但数据库里没有这张图，或者它不在这个场景里（向量库里的过滤信息落后了）
+
+        hit 是它的搜索结果（和 items 里的一样），not_found 时为 None。
+        """
+        nearest = self._vectors.search(vector, top_k=top_k, score_threshold=None, scene=str(scene_meta["code"]))
+        candidates = []
+        for pid, score, hit in self._hits(scene_meta, nearest):
+            if effective_t > 0.0 and score < effective_t:
+                status = "below_threshold"
+            else:
+                status = "returned" if hit is not None else "not_found"
+            candidates.append({"id": pid, "similarity": score, "status": status, "hit": hit})
+        return {
+            "scene": str(scene_meta["code"]),
+            "scene_name": scene_meta.get("name"),
+            "top_k": top_k,
+            "score_threshold": effective_t,  # 0 = 不设阈值
+            "model": self._model.as_dict(),
+            "candidates": candidates,
+        }
 
     def check(
         self,

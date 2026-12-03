@@ -29,6 +29,7 @@
 
 .mt-view-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
 /* .segmented comes from styles.css, which loads after this file: equal specificity would lose */
+.segmented.mt-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
 .segmented.mt-modes { width: auto; }
 .segmented.mt-modes button { flex: 0 0 auto; min-height: 30px; padding: 5px 14px; }
 .mt-range, .mt-color { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #475569; }

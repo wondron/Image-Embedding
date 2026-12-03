@@ -31,6 +31,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from starlette.concurrency import run_in_threadpool
@@ -101,10 +102,12 @@ async def _search_one(
     score_threshold: float | None,
     trace_id: str,
     timer: timer_tool,
+    explain: bool = False,
 ) -> tuple[dict[str, Any], err.AppError | None]:
     """这张图在 results[] 里的条目，以及它无法搜索的原因（能搜索时为 None）。"""
     started = time.perf_counter()
     entry: dict[str, Any] = {"index": index, "input": image.label}
+    execute = partial(stack.search_uc.execute, explain=True) if explain else stack.search_uc.execute
     try:
         if image.download:
             with timer.step("图像下载"):
@@ -112,7 +115,7 @@ async def _search_one(
         else:
             image_bytes = await image.read()
         found = await run_in_threadpool(
-            stack.search_uc.execute,
+            execute,
             image_bytes=image_bytes,
             scene=scene,
             top_k=top_k,
@@ -130,6 +133,8 @@ async def _search_one(
         entry.update(ok=True, source=found["source"], items=found["items"])
         if found.get("message"):
             entry["message"] = found["message"]
+        if explain:
+            entry["explain"] = found["explain"]
     if failure is not None:
         logger.warning(
             "batch search: image %d (%s) not searched | trace_id=%s | %s: %s",
@@ -150,6 +155,7 @@ async def search_images(
     trace_id: str,
     timer: timer_tool | None = None,
     concurrency: int = SEARCH_CONCURRENCY,
+    explain: bool = False,
 ) -> list[dict[str, Any]]:
     """每张图都像 POST /api/search 一样搜自建库，同时最多 `concurrency` 张。每张图一个条目，
     顺序和传入的一致（就是 results[] 的条目）：
@@ -163,6 +169,7 @@ async def search_images(
 
     timer：调用方的计时器。全部完成后，每张图的步骤（图像下载 / embedding推理 / vector搜索 /
     后处理）按传入顺序一张接一张加到它上面。
+    explain：能搜索的条目另有 explain（search_uc.execute 的 explain），模型工具 · 业务搜图用。
     """
     if concurrency < 1:
         raise ValueError(f"concurrency must be at least 1, got {concurrency}")
@@ -175,7 +182,7 @@ async def search_images(
             return await _search_one(
                 stack, index, image,
                 scene=scene, top_k=top_k, score_threshold=score_threshold, trace_id=trace_id,
-                timer=timers[index],
+                timer=timers[index], explain=explain,
             )
 
     async with asyncio.TaskGroup() as group:

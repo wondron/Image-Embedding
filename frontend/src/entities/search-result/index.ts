@@ -10,7 +10,7 @@ export {
   getThumbnailSources,
   hasImage,
 } from './model'
-export { parseSimilarity, toSearchResponse } from './mapper'
+export { parseSimilarity, toSearchImage, toSearchResponse } from './mapper'
 export { fromPredictResponse } from './legacy-predict'
 export { toAutoSearchResponse } from './auto-search'
 export { type BatchSearchOutcome, type BatchSearchResponse, toBatchSearchResponse } from './batch-search'

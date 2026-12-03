@@ -33,6 +33,8 @@ from app.core import errors as err
 from app.utils.timer import timer_tool
 
 if TYPE_CHECKING:
+    import numpy as np
+
     from app.clients.recipe_classifier import RecipeClassifier, RecipeMatch
 
 # 菜谱识别那一行耗时里自己的一步（其余是检测的几步）
@@ -48,6 +50,8 @@ class RecipeOutcome:
     regions: int = 0  # 检测框数
     error: str | None = None  # 中途停下的原因（检测或推理失败了）
     skipped: str | None = None  # 完全没有运行的原因
+    # 每个框最相近的几道菜，从高到低，第一道就是 matches 里的那个；要了才有（run_recipe_detect 的 top_k）
+    candidates: list[list[RecipeMatch]] = field(default_factory=list)
 
 
 def recognised(match: RecipeMatch, threshold: float) -> bool:
@@ -70,18 +74,25 @@ def _reason(exc: Exception) -> str:
     return f"{exc.code}: {exc.detail}" if isinstance(exc, err.AppError) else f"{type(exc).__name__}: {exc}"
 
 
+def _rank(classifier: RecipeClassifier, crops: Sequence[np.ndarray], top_k: int) -> list[list[RecipeMatch]]:
+    """在工作线程里：每张裁剪图最相近的 top_k 道菜（第一道就是 classify 给出的那个），逐张推理。"""
+    return [classifier.rank(piece, top_k) for piece in crops]
+
+
 async def run_recipe_detect(
     classifier: RecipeClassifier,
     detection: Awaitable[Detection],
     *,
     threshold: float,
     timer: timer_tool | None = None,
+    top_k: int | None = None,
 ) -> RecipeOutcome:
     """等检测结果（detect_regions 的任务），识别每个框的裁剪图，留下高于 threshold 的菜名。
     失败是结果的一部分，不是异常：这一步的任何问题都不能让业务搜图失败。检测和区域搜索共用：
     这一步被取消时，检测照常进行。
 
     timer：这次菜谱识别的计时器，记录检测的几步和 菜谱推理（见模块说明）。被取消时只有已经结束的几步。
+    top_k：模型工具 · 业务搜图用。给了就另外列出每个框最相近的 top_k 道菜（candidates），识别的结果一样。
     """
     timer = timer if timer is not None else timer_tool()
     found = await asyncio.shield(detection)
@@ -92,9 +103,14 @@ async def run_recipe_detect(
         return RecipeOutcome(error=found.error)
     if not found.regions:
         return RecipeOutcome()
+    candidates: list[list[RecipeMatch]] = []
     try:
         with timer.step(CLASSIFY_STEP):
-            matches = list(await run_in_threadpool(classifier.classify, found.crops))
+            if top_k is None:
+                matches = list(await run_in_threadpool(classifier.classify, found.crops))
+            else:
+                candidates = await run_in_threadpool(_rank, classifier, found.crops, top_k)
+                matches = [ranked[0] for ranked in candidates]
     except Exception as exc:
         return RecipeOutcome(regions=len(found.regions), error=_reason(exc))
-    return RecipeOutcome(dish_names(matches, threshold), matches, regions=len(found.regions))
+    return RecipeOutcome(dish_names(matches, threshold), matches, regions=len(found.regions), candidates=candidates)

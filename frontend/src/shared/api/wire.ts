@@ -1054,6 +1054,138 @@ export interface RecipeToolResponseWire {
   classify_ms: number
 }
 
+// -- 模型工具 · 业务搜图: POST /api/tools/auto-search/file | /url (schemas/auto_search_trace.py) ---------
+
+/** schemas/auto_search_trace.py AutoSearchTraceOverrides — configured values replaced for one request. */
+export interface AutoSearchTraceOverridesWire {
+  /** AUTO_SEARCH_REGION_CONFIG.caption. */
+  caption?: string | null
+  /** AUTO_SEARCH_REGION_CONFIG.box_threshold. */
+  box_threshold?: number | null
+  /** AUTO_SEARCH_REGION_CONFIG.text_threshold. */
+  text_threshold?: number | null
+  /** AUTO_SEARCH_REGION_CONFIG.max_regions. */
+  max_regions?: number | null
+  /** RECIPE_DETECT_CONFIG.threshold. */
+  recipe_threshold?: number | null
+}
+
+/**
+ * The JSON body of the /url route: 业务搜图's own (unknown fields → 422) plus the overrides. The /file
+ * route takes the same names as form fields next to `file`.
+ */
+export interface AutoSearchTraceUrlRequestWire extends AutoSearchUrlRequestWire, AutoSearchTraceOverridesWire {}
+
+export interface TraceTimingWire {
+  /** As in 业务搜图's timing log; a failed one ends with 失败. */
+  name: string
+  ms: number
+}
+
+/** What every step says: whether it ran, why not, and whether 业务搜图 would have used it. */
+export interface TraceStepWire {
+  status: 'done' | 'failed' | 'skipped'
+  reason: string | null
+  /** false for the later steps once the whole image had hits: 业务搜图 returns those at once. */
+  used: boolean
+  timing: TraceTimingWire[]
+}
+
+/** A library image close to the query (the whole image, or one box's crop). */
+export interface TraceCandidateWire {
+  id: string
+  similarity: number
+  /** duplicate / over_top_k: region search only, what the merge of the boxes did with it. */
+  status: 'returned' | 'below_threshold' | 'not_found' | 'duplicate' | 'over_top_k'
+  /** As POST /api/search answers; null when the database does not have the image (not_found). */
+  hit: SearchHitWire | null
+}
+
+export interface TraceBoxWire extends GdinoDetectionWire {
+  status: 'used' | 'too_small' | 'over_limit'
+}
+
+export interface AutoSearchTraceResponseWire {
+  ok: true
+  trace_id: string
+  elapsed_ms: number
+  timing: TraceTimingWire[]
+  /** width × height as the server decoded it: the space of every box. */
+  image: { source: 'file' | 'url'; name: string; bytes: number; width: number; height: number }
+  /** As received; null where the request left a value out. */
+  request: Required<AutoSearchTraceOverridesWire> & {
+    scene: string | null
+    top_k: number
+    score_threshold: number | null
+    global_fallback: boolean
+  }
+  /** What the library is searched with, the whole image and every box alike. */
+  search: {
+    scene: string
+    scene_name: string | null
+    top_k: number
+    /** In effect; 0 = none. */
+    score_threshold: number
+    model: string
+    collection: string
+    dim: number
+    distance: string
+    encoder: { model_path: string; input_size: number[]; interpolation: string; output_name: string }
+  }
+  whole_image: TraceStepWire & { results: number; candidates: TraceCandidateWire[] }
+  detection: TraceStepWire & {
+    /** null when nothing detects (both steps off) or the section cannot be used. */
+    caption: string | null
+    box_threshold: number | null
+    text_threshold: number | null
+    max_regions: number | null
+    /** A box with a side below this many pixels is dropped. */
+    min_side: number
+    /** GROUNDINGDINO_CONFIG, read when the model was loaded; null when it is not loaded. */
+    detector: {
+      model_path: string
+      short_side: number
+      max_size: number
+      nms_threshold: number | null
+      nms_agnostic: boolean
+      container_min_children: number
+      container_contain_ratio: number
+      container_min_coverage: number
+    } | null
+    /** Every box, highest confidence first; the used ones are #1, #2 … of the next two steps. */
+    boxes: TraceBoxWire[]
+  }
+  region_search: TraceStepWire & {
+    jpeg_quality: number
+    results: number
+    /** One per used box. */
+    regions: Array<{ ok: boolean; error: string | null; detail: string | null; elapsed_ms: number; candidates: TraceCandidateWire[] }>
+    /** Summed over the boxes, which run at the same time. */
+    per_box_timing: TraceTimingWire[]
+  }
+  recipe: TraceStepWire & {
+    threshold: number | null
+    model_path: string | null
+    labels_path: string | null
+    /** One per used box. */
+    regions: Array<{ candidates: RecipeCandidateWire[]; accepted: boolean }>
+    names: string[]
+  }
+  fallback: {
+    status: AutoSearchFallbackWire['status']
+    error: string | null
+    detail: string | null
+    search_num: number
+    timeout_s: number | null
+    filter_enabled: boolean | null
+    filter_threshold: number | null
+    results: number
+    timing: TraceTimingWire[]
+  }
+  /** What POST /api/search/auto/* answers for the same request. */
+  answer: AutoSearchResponseWire
+}
+
 // -- GET /api/ping ------------------------------------------------------------------------
 
 /** schemas/predict.py PingResponse. */
