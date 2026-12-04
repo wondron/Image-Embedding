@@ -330,10 +330,15 @@ class BusinessSearchRegionTests(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response.json(), logs.records
 
-    def by_url(self, **fields):
+    def by_url(self, *, omit_score_threshold=False, **fields):
+        # 既有用例显式 0.55，不和 auto 缺省 0.8 绑在一起；缺省另测。
+        if not omit_score_threshold and "score_threshold" not in fields:
+            fields["score_threshold"] = 0.55
         return self.post("/api/search/auto/url", json={"image_url": "https://x.example/a.png", **fields})
 
-    def by_file(self, data=QUERY, *, status=200, **fields):
+    def by_file(self, data=QUERY, *, status=200, omit_score_threshold=False, **fields):
+        if not omit_score_threshold and "score_threshold" not in fields:
+            fields["score_threshold"] = 0.55
         return self.post("/api/search/auto/file", status=status, files={"file": ("q.png", data, "image/png")}, data=fields)
 
     def timing_steps(self, records):
@@ -377,9 +382,8 @@ class BusinessSearchRegionTests(unittest.TestCase):
             "shape": (HEIGHT, WIDTH, 3), "dtype": np.uint8, "text_range": "food",
             "box_threshold": 0.4, "text_threshold": 0.4,
         })
-        # 先是整图，然后是每个框的裁剪图
-        self.assertEqual(self.embedding.sizes[0], WHOLE)
-        self.assertEqual(sorted(self.embedding.sizes[1:]), sorted([LEFT_CROP, RIGHT_CROP]))
+        # 整图搜索和区域检索并发，编码顺序不固定；三种尺寸都会被编码
+        self.assertEqual(sorted(self.embedding.sizes), sorted([WHOLE, LEFT_CROP, RIGHT_CROP]))
 
         self.assertEqual(self.timing_steps(records), ["接收请求", "图像下载", "整图搜索", "等待区域搜索", "总耗时"])
         ((level, text),) = self.region_logs(records)
@@ -420,7 +424,7 @@ class BusinessSearchRegionTests(unittest.TestCase):
         self.assertEqual(len(self.detector.calls), 1)  # GroundingDINO 只跑了一次
         self.assertEqual(encode.call_count, 2)  # 区域搜索要 JPEG：每个框编码一次
         self.assertEqual(self.classifier.calls, [[LEFT_CROP, RIGHT_CROP]])  # 和区域搜索同样的框
-        self.assertEqual(sorted(self.embedding.sizes[1:]), sorted([LEFT_CROP, RIGHT_CROP]))
+        self.assertEqual(sorted(self.embedding.sizes), sorted([WHOLE, LEFT_CROP, RIGHT_CROP]))
         self.assertEqual([item["source"] for item in body["items"]], ["self", "self", "self", "recipe"])
         # 两行都有这次检测的几步，各自的一步在后面
         region = self.service_line(records, "区域搜索完成")

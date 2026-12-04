@@ -210,11 +210,16 @@ class AutoSearchTraceTests(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response.json()
 
-    def trace(self, *, data=QUERY, status=200, **fields):
+    def trace(self, *, data=QUERY, status=200, omit_score_threshold=False, **fields):
+        # 既有用例显式 0.55，不和 auto 缺省 0.8 绑在一起；缺省另测。
+        if not omit_score_threshold and "score_threshold" not in fields:
+            fields["score_threshold"] = "0.55"
         return self.post("/api/tools/auto-search/file", status=status, data=fields,
                          files={"file": ("dish.png", data, "image/png")})
 
-    def business(self, **fields):
+    def business(self, *, omit_score_threshold=False, **fields):
+        if not omit_score_threshold and "score_threshold" not in fields:
+            fields["score_threshold"] = "0.55"
         return self.post("/api/search/auto/file", data=fields, files={"file": ("dish.png", QUERY, "image/png")})
 
     def statuses(self, candidates):
@@ -259,10 +264,10 @@ class AutoSearchTraceTests(unittest.TestCase):
         body = self.trace(trace_id="t-2")
         self.assertEqual(body["image"], {"source": "file", "name": "dish.png", "bytes": len(QUERY), "width": 200, "height": 100})
         self.assertEqual(body["request"], {
-            "scene": None, "top_k": 10, "score_threshold": None, "global_fallback": False,
+            "scene": None, "top_k": 10, "score_threshold": 0.55, "global_fallback": False,
             "caption": None, "box_threshold": None, "text_threshold": None, "max_regions": None, "recipe_threshold": None,
         })
-        # 没传的场景和阈值：写的是实际生效的
+        # 没传的场景：写的是实际生效的；既有用例显式 0.55，缺省 0.8 另测
         self.assertEqual(body["search"], {
             "scene": "general", "scene_name": "通用", "top_k": 10, "score_threshold": 0.55,
             "model": "cls:v2", "collection": "images_v2", "dim": 4, "distance": "cosine",
@@ -479,7 +484,7 @@ class AutoSearchTraceTests(unittest.TestCase):
 
     def test_the_last_line_of_the_log_tells_it_apart_from_a_business_request(self):
         with self.assertLogs(level="INFO") as logs:
-            self.trace(trace_id="t-4", max_regions="1")
+            self.trace(trace_id="t-4", max_regions="1", omit_score_threshold=True)
         lines = [(record.name, record.getMessage()) for record in logs.records]
         steps = [text.split(" | ")[0] for name, text in lines if name == "svc.auto_search"]
         self.assertEqual(steps, ["整图搜索完成", "区域搜索完成", "菜谱识别完成"])
@@ -491,6 +496,72 @@ class AutoSearchTraceTests(unittest.TestCase):
             self.trace(scene="missing", status=422)
         self.assertEqual(logs.records[0].levelno, logging.WARNING)
         self.assertTrue(logs.records[0].getMessage().startswith("模型工具·业务搜图(上传文件)失败 | "))
+
+
+    def test_omitted_and_json_null_score_threshold_default_to_0_8(self):
+        file_omit = self.trace(trace_id="t-omit", omit_score_threshold=True)
+        self.assertIsNone(file_omit["request"]["score_threshold"])
+        self.assertEqual(file_omit["search"]["score_threshold"], 0.8)
+        business_omit = self.business(trace_id="t-omit", omit_score_threshold=True)
+        self.assertEqual(file_omit["answer"], business_omit)
+
+        url_omit = self.post("/api/tools/auto-search/url", json={
+            "image_url": "https://x.example/dish.png", "trace_id": "t-url-omit",
+        })
+        url_null = self.post("/api/tools/auto-search/url", json={
+            "image_url": "https://x.example/dish.png", "score_threshold": None, "trace_id": "t-url-null",
+        })
+        url_explicit = self.post("/api/tools/auto-search/url", json={
+            "image_url": "https://x.example/dish.png", "score_threshold": 0.8, "trace_id": "t-url-08",
+        })
+        for body, raw in ((url_omit, None), (url_null, None), (url_explicit, 0.8)):
+            with self.subTest(raw=raw, trace_id=body["trace_id"]):
+                self.assertEqual(body["request"]["score_threshold"], raw)
+                self.assertEqual(body["search"]["score_threshold"], 0.8)
+        business_url_omit = self.post("/api/search/auto/url", json={
+            "image_url": "https://x.example/dish.png", "trace_id": "t-biz-url-omit",
+        })
+        business_url_null = self.post("/api/search/auto/url", json={
+            "image_url": "https://x.example/dish.png", "score_threshold": None, "trace_id": "t-biz-url-null",
+        })
+        self.assertEqual(url_omit["answer"]["items"], business_url_omit["items"])
+        self.assertEqual(url_null["answer"]["items"], business_url_null["items"])
+        self.assertEqual(url_omit["answer"]["items"], url_explicit["answer"]["items"])
+
+    def test_explicit_score_thresholds_and_out_of_range(self):
+        for raw, expected in (("0", 0.0), ("0.55", 0.55), ("0.8", 0.8), ("1", 1.0)):
+            with self.subTest(raw=raw):
+                self.setUp()
+                body = self.trace(score_threshold=raw)
+                self.assertEqual(body["request"]["score_threshold"], expected)
+                self.assertEqual(body["search"]["score_threshold"], expected)
+        for raw in ("0.1", "0.29", "1.01", "-1"):
+            with self.subTest(raw=raw):
+                self.assertEqual(
+                    self.trace(score_threshold=raw, status=422)["error"],
+                    "SEARCH_BAD_SCORE_THRESHOLD",
+                )
+        body = self.post("/api/search/auto/url", status=422, json={
+            "image_url": "https://x.example/dish.png", "score_threshold": 0.1,
+        })
+        self.assertEqual(body["error"], "SEARCH_BAD_SCORE_THRESHOLD")
+
+    def test_whole_image_and_regions_share_the_same_threshold(self):
+        for raw, expected, omit in ((None, 0.8, True), (0.6, 0.6, False)):
+            with self.subTest(expected=expected):
+                self.setUp()
+                fields = {"omit_score_threshold": True} if omit else {"score_threshold": str(raw)}
+                body = self.trace(**fields)
+                self.assertEqual(body["search"]["score_threshold"], expected)
+                filtered = [value for value in self.vectors.thresholds if value is not None]
+                unfiltered = [value for value in self.vectors.thresholds if value is None]
+                self.assertEqual(filtered, [expected] * 3)  # 整图 + 两个检测框
+                self.assertEqual(len(unfiltered), 3)  # explain 另一次不设阈值
+
+        same = self.trace(score_threshold="0.6")
+        left, right = (region["candidates"] for region in same["region_search"]["regions"])
+        self.assertEqual(self.statuses(left), [(ROW_A, "returned"), (ROW_B, "duplicate")])
+        self.assertEqual(self.statuses(right), [(ROW_B, "returned"), (ROW_C, "returned"), (ROW_D, "below_threshold")])
 
 
 if __name__ == "__main__":

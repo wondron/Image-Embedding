@@ -266,10 +266,15 @@ class BusinessSearchRecipeTests(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response.json(), logs.records
 
-    def by_url(self, **fields):
+    def by_url(self, *, omit_score_threshold=False, **fields):
+        # 既有用例显式 0.55，不和 auto 缺省 0.8 绑在一起；缺省另测。
+        if not omit_score_threshold and "score_threshold" not in fields:
+            fields["score_threshold"] = 0.55
         return self.post("/api/search/auto/url", json={"image_url": "https://x.example/a.png", **fields})
 
-    def by_file(self, data=QUERY, **fields):
+    def by_file(self, data=QUERY, *, omit_score_threshold=False, **fields):
+        if not omit_score_threshold and "score_threshold" not in fields:
+            fields["score_threshold"] = 0.55
         return self.post("/api/search/auto/file", files={"file": ("q.png", data, "image/png")}, data=fields)
 
     def timing_line(self, records):

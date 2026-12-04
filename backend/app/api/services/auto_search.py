@@ -77,6 +77,10 @@ from app.core import errors as err
 from app.core.config.settings import AutoSearchRegionSettings, RecipeDetectSettings
 from app.core.observability.log_helper import show_text
 from app.core.rules.text_fields import tags_text
+from app.services.retrieval.score_threshold import (
+    DEFAULT_AUTO_SCORE_THRESHOLD,
+    resolve_score_threshold,
+)
 from app.utils.timer import timer_tool
 
 logger = logging.getLogger("svc.auto_search")
@@ -363,6 +367,9 @@ async def run_auto_search(
     """
     timer = timer or timer_tool()
     stack = require_retrieval(runtime)
+    score_threshold = resolve_score_threshold(
+        score_threshold, default=DEFAULT_AUTO_SCORE_THRESHOLD
+    )
     config = runtime.config if trace is None else trace.config
     skipped: dict[str, str] = {} if trace is None else trace.skipped
     recipe_settings = _recipe_settings(config, skipped, trace_id)

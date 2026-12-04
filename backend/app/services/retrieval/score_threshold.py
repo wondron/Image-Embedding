@@ -1,6 +1,6 @@
 """score_threshold 的解析和严格校验（SSOT 3.2.1 节）。
 
-没传 / null -> 0.55（开启拒绝）。显式 0 -> 关闭。
+没传 / null -> 缺省（search/batch 为 0.55，业务搜图 auto 为 0.8）。显式 0 -> 关闭。
 合法取值：{0} ∪ [0.30, 1]。超出范围 -> SEARCH_BAD_SCORE_THRESHOLD。
 """
 
@@ -12,19 +12,24 @@ from typing import Optional, Union
 from app.core import errors as err
 
 DEFAULT_SCORE_THRESHOLD = 0.55
+DEFAULT_AUTO_SCORE_THRESHOLD = 0.8
 MIN_SCORE_THRESHOLD = 0.30
 MAX_SCORE_THRESHOLD = 1.0
 
 
-def resolve_score_threshold(value: Optional[Union[float, int]] = None) -> float:
+def resolve_score_threshold(
+    value: Optional[Union[float, int]] = None,
+    *,
+    default: float = DEFAULT_SCORE_THRESHOLD,
+) -> float:
     """把请求的 score_threshold 规范化成生效的阈值 T。
 
-    - None（没传 / JSON null）-> DEFAULT_SCORE_THRESHOLD（0.55）
+    - None（没传 / JSON null）-> default（search/batch 为 0.55，auto 为 0.8）
     - 0 -> 0.0（关闭拒绝；不按分数过滤）
     - 其他值必须是有限数，且在 [0.30, 1] 内
     """
     if value is None:
-        return float(DEFAULT_SCORE_THRESHOLD)
+        return float(default)
 
     try:
         t = float(value)
