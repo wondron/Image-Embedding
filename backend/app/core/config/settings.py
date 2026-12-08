@@ -485,9 +485,9 @@ class AutoSearchRegionSettings:
 
     enabled: bool = False
     caption: str = "food"  # 检测什么；多个类别写成 "food . dish"
-    box_threshold: float = 0.4
-    text_threshold: float = 0.4
-    max_regions: int = 5  # 用到的检测框数，按检测置信度从高到低
+    box_threshold: float = 0.3
+    text_threshold: float = 0.3
+    max_regions: int = 20  # 用到的检测框数，按检测置信度从高到低
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> AutoSearchRegionSettings:
