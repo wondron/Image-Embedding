@@ -2,12 +2,14 @@
 这次检测：找到的区域搜自建库、识别菜名），Global 搜图作为可选兜底（app.api.services.auto_search）。
 和 Global 搜图的路由一样，每种输入一个路由：上传文件（multipart）或图片 URL（JSON）。
 
-每个请求最后写一行耗时（logger autosearch，同时写平台日志），从请求到达到返回结果：
+每个请求写两行（logger autosearch，同时写平台日志）：进入接口时一行这次调用传入的参数（上传文件
+另有文件名、大小和声明的类型；没传的参数不输出），最后一行耗时，从请求到达到返回结果：
 
+    业务搜图(上传文件)开始 | 参数=file=dish.jpg, file_size=183244, content_type=image/jpeg, top_k=10, global_fallback=False
     业务搜图(上传文件) | 接收请求 0.310s | 读取上传 0.001s | 整图搜索 0.061s | 总耗时 0.373s | 参数=top_k=10, global_fallback=False
 
 接收请求是从请求到达（TraceIdMiddleware）到进入接口函数，主要是接收上传的文件；然后是
-读取上传或图像下载，以及业务搜图记的几步。各步骤自己的阶段在它们各自的那一行里。
+读取上传或图像下载，以及业务搜图记的几步。各步骤自己的阶段在它们各自的那一行里，在这两行之间。
 """
 
 from __future__ import annotations
@@ -16,11 +18,11 @@ from typing import Any
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from app.api.deps import require_retrieval
 from app.api.services.auto_search import run_auto_search
-from app.api.uploads import read_upload
+from app.api.uploads import read_upload, upload_params
 from app.bootstrap.state import get_application_state
 from app.clients.image_fetch import read_url_bytes
 from app.core.middleware import bind_trace_id, request_received_at
-from app.core.observability.log_helper import log_timing
+from app.core.observability.log_helper import log_params, log_timing, params_text
 from app.schemas.auto_search import (
     GLOBAL_FALLBACK_DOC,
     MACHINE_INFO_DOC,
@@ -74,6 +76,11 @@ def _request_timer(request: Request) -> timer_tool:
     return timer
 
 
+def _log_search_start(*, input_type: str, params: dict[str, Any], trace_id: str) -> None:
+    """进入接口时的那一行：这次调用传入的参数，没传的（None）不输出。"""
+    log_params(logger, f"业务搜图({input_type})开始", params, trace_id=trace_id)
+
+
 def _log_search_timing(
     timer: timer_tool,
     *,
@@ -83,10 +90,9 @@ def _log_search_timing(
     completed: bool,
 ) -> None:
     # 没传的参数（None）不输出
-    params_text = ", ".join(f"{key}={value}" for key, value in params.items() if value is not None)
     log_timing(
         logger, f"业务搜图({input_type})", timer,
-        trace_id=trace_id, failed=not completed, extra=f"参数={params_text}",
+        trace_id=trace_id, failed=not completed, extra=f"参数={params_text(params)}",
     )
 
 
@@ -118,6 +124,7 @@ async def auto_search_by_file(
         "global_fallback": global_fallback,
         "machine_info": machine_info,
     }
+    _log_search_start(input_type="上传文件", params={**upload_params(file), **params}, trace_id=trace_id)
     completed = False
     try:
         require_retrieval(runtime)  # 在读取上传文件之前先确定 NOT_READY
@@ -154,6 +161,7 @@ async def auto_search_by_url(request: Request, body: AutoSearchUrlRequest) -> An
     runtime = get_application_state(request)
     trace_id = bind_trace_id(request, body.trace_id)
     params = body.model_dump(mode="json", exclude={"trace_id"})
+    _log_search_start(input_type="图片链接", params=params, trace_id=trace_id)
     completed = False
     try:
         require_retrieval(runtime)  # 在下载任何东西之前先确定 NOT_READY

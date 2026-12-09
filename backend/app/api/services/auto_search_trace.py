@@ -12,8 +12,9 @@
 整图搜索失败时，和业务搜图一样让请求失败。其他步骤失败写在那一步里（status=failed），原因和「数据核对」一样
 遮盖了密钥。Global 兜底是付费的外部服务，只在业务搜图会兜底时（global_fallback=true 且都没有结果）才调。
 
-日志：各步骤的那几行和业务搜图一样（logger svc.auto_search，带同一个 trace_id），最后一行的标题是
-「模型工具·业务搜图(…)」，和业务方的请求分得开。
+日志：各步骤的那几行和业务搜图一样（logger svc.auto_search，带同一个 trace_id）；请求自己的两行
+（logger svc.auto_search_trace）：第一行是传入的参数，标题「模型工具·业务搜图(…)开始」，最后一行耗时，
+标题「模型工具·业务搜图(…)」，和业务方的请求分得开。
 """
 
 from __future__ import annotations
@@ -38,11 +39,11 @@ from app.api.services.region_search import (
     decode,
     too_small,
 )
-from app.api.uploads import read_upload
+from app.api.uploads import read_upload, upload_params
 from app.bootstrap.dependency_logging import redact_text
 from app.bootstrap.state import ApplicationState
 from app.clients.image_fetch import read_url_bytes
-from app.core.observability.log_helper import log_timing
+from app.core.observability.log_helper import log_params, log_timing, params_text
 from app.schemas.auto_search import AutoSearchResponse
 from app.schemas.auto_search_trace import (
     AutoSearchTraceOverrides,
@@ -343,15 +344,25 @@ async def _trace(
 
 
 @contextmanager
-def _logged(input_type: str, timer: timer_tool, params: Mapping[str, Any], trace_id: str) -> Generator[None, None, None]:
-    """请求的最后一行耗时日志；没传的参数（None）不输出。"""
+def _logged(
+    input_type: str,
+    timer: timer_tool,
+    params: Mapping[str, Any],
+    trace_id: str,
+    *,
+    file: UploadFile | None = None,
+) -> Generator[None, None, None]:
+    """请求自己的两行日志：进来时一行传入的参数（file：上传的文件，另列文件名、大小和类型），
+    最后一行耗时；没传的参数（None）不输出。
+    """
+    title = f"模型工具·业务搜图({input_type})"
+    log_params(logger, f"{title}开始", params if file is None else {**upload_params(file), **params}, trace_id=trace_id)
     failed = True
     try:
         yield
         failed = False
     finally:
-        text = ", ".join(f"{key}={value}" for key, value in params.items() if value is not None)
-        log_timing(logger, f"模型工具·业务搜图({input_type})", timer, trace_id=trace_id, failed=failed, extra=f"参数={text}")
+        log_timing(logger, title, timer, trace_id=trace_id, failed=failed, extra=f"参数={params_text(params)}")
 
 
 async def trace_file(
@@ -372,7 +383,7 @@ async def trace_file(
         "scene": scene, "top_k": top_k, "score_threshold": score_threshold, "global_fallback": global_fallback,
         "machine_info": machine_info, **overrides.model_dump(),
     }
-    with _logged("上传文件", timer, params, trace_id):
+    with _logged("上传文件", timer, params, trace_id, file=file):
         require_retrieval(runtime)  # 在读取上传文件之前先确定 NOT_READY
         with timer.step("读取上传"):
             image_bytes = await read_upload(file, runtime.max_image_bytes)

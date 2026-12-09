@@ -482,20 +482,43 @@ class AutoSearchTraceTests(unittest.TestCase):
 
     # -- 日志 -----------------------------------------------------------------------------
 
-    def test_the_last_line_of_the_log_tells_it_apart_from_a_business_request(self):
+    def test_the_first_and_last_lines_of_the_log_tell_it_apart_from_a_business_request(self):
         with self.assertLogs(level="INFO") as logs:
             self.trace(trace_id="t-4", max_regions="1", omit_score_threshold=True)
         lines = [(record.name, record.getMessage()) for record in logs.records]
         steps = [text.split(" | ")[0] for name, text in lines if name == "svc.auto_search"]
         self.assertEqual(steps, ["整图搜索完成", "区域搜索完成", "菜谱识别完成"])
-        ((_, last),) = [line for line in lines if line[0] == "svc.auto_search_trace"]
+        (_, first), (_, last) = [line for line in lines if line[0] == "svc.auto_search_trace"]
+        # 进来时一行传入的参数（上传文件另有文件名、大小和类型），在各步骤之前
+        self.assertEqual(
+            first,
+            f"模型工具·业务搜图(上传文件)开始 | 参数=file=dish.png, file_size={len(QUERY)}, content_type=image/png,"
+            " top_k=10, global_fallback=False, max_regions=1 | trace_id=t-4",
+        )
+        names = [name for name, _ in lines]
+        self.assertLess(names.index("svc.auto_search_trace"), names.index("svc.auto_search"))
         self.assertTrue(last.startswith("模型工具·业务搜图(上传文件) | "), last)
         self.assertTrue(last.endswith("参数=top_k=10, global_fallback=False, max_regions=1 | trace_id=t-4"), last)
 
         with self.assertLogs("svc.auto_search_trace", level="INFO") as logs:
+            self.post("/api/tools/auto-search/url", json={
+                "image_url": "https://x.example/dish.png", "caption": "food", "trace_id": "t-5",
+            })
+        self.assertEqual(
+            logs.records[0].getMessage(),
+            "模型工具·业务搜图(图片链接)开始 | 参数=image_url=https://x.example/dish.png, top_k=10,"
+            " global_fallback=False, caption=food | trace_id=t-5",
+        )
+
+        # 请求失败也先有进来时的那一行
+        with self.assertLogs("svc.auto_search_trace", level="INFO") as logs:
             self.trace(scene="missing", status=422)
-        self.assertEqual(logs.records[0].levelno, logging.WARNING)
-        self.assertTrue(logs.records[0].getMessage().startswith("模型工具·业务搜图(上传文件)失败 | "))
+        first, last = logs.records
+        self.assertEqual(first.levelno, logging.INFO)
+        self.assertTrue(first.getMessage().startswith("模型工具·业务搜图(上传文件)开始 | 参数=file=dish.png, "))
+        self.assertIn(", scene=missing, ", first.getMessage())
+        self.assertEqual(last.levelno, logging.WARNING)
+        self.assertTrue(last.getMessage().startswith("模型工具·业务搜图(上传文件)失败 | "))
 
 
     def test_omitted_and_json_null_score_threshold_default_to_0_8(self):

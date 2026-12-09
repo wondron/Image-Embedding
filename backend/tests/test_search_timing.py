@@ -7,6 +7,10 @@
 见 tests/test_auto_search_recipe.py、tests/test_auto_search_regions.py）：
 
     业务搜图(上传文件) | 接收请求 0.310s | 读取上传 0.001s | 整图搜索 0.061s | 总耗时 0.373s | 参数=…
+
+业务搜图进入接口时还先写一行这次调用传入的参数，同样通过 logger 和 show_text：
+
+    业务搜图(上传文件)开始 | 参数=file=q.png, file_size=5, content_type=image/png, top_k=10, global_fallback=False
 """
 
 import asyncio
@@ -14,7 +18,7 @@ import logging
 import re
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import httpx
 import requests
@@ -249,19 +253,26 @@ class TimingLineTests(unittest.TestCase):
         self.addCleanup(fetch.stop)
 
     def post(self, path, *, status=200, **request):
-        """发送 POST；返回（这次请求的那一行耗时, 它的日志记录, 响应）。全部日志记录在 self.records 里。"""
+        """发送 POST；返回（这次请求的那一行耗时, 它的日志记录, 响应）。全部日志记录在 self.records 里，
+        log_helper 交给 show_text 的在 self.platform 里（业务搜图另有进来时的那一行入参）。
+        """
         with patch.object(log_helper, "show_text") as platform, self.assertLogs(level="INFO") as logs:
             response = self.client.post(path, **request)
         self.assertEqual(response.status_code, status, response.text)
-        self.records = logs.records
+        self.records, self.platform = logs.records, platform.call_args_list
         records = [record for record in logs.records if "总耗时" in record.getMessage()]
         self.assertEqual(len(records), 1, [record.getMessage() for record in logs.records])
         record = records[0]
         # logger 的那一行以 trace id 结尾；show_text 拿到同样的文本，id 作为一个字段
         line, _, trace_id = record.getMessage().rpartition(" | trace_id=")
         self.assertEqual(trace_id, response.headers["X-Trace-Id"])
-        platform.assert_called_once_with(line, trace_id=trace_id, logger_level=record.levelno)
+        timing = [sent for sent in self.platform if "总耗时" in sent.args[0]]
+        self.assertEqual(timing, [call(line, trace_id=trace_id, logger_level=record.levelno)])
         return line, record, response
+
+    def request_lines(self):
+        """业务搜图的路由写的（logger autosearch）各行：进来时的入参，最后的耗时。"""
+        return [record for record in self.records if record.name == "autosearch"]
 
     def upload(self, name="q.png", data=b"query"):
         return {"file": (name, data, "image/png")}
@@ -309,7 +320,7 @@ class TimingLineTests(unittest.TestCase):
         self.assertTrue(line.startswith("业务搜图(上传文件) | "), line)
         # 请求自己的几步；整图搜索的阶段在它自己那一行里
         self.assertEqual(steps(line), ["接收请求", "读取上传", "整图搜索", "总耗时"])
-        # 没有传 scene 和 score_threshold：不输出。machine_info 只会在这里看到
+        # 没有传 scene 和 score_threshold：不输出。machine_info 只在请求自己的两行里（还有进来时的那一行）
         self.assertTrue(line.endswith(" | 参数=top_k=5, global_fallback=False, machine_info=KQ-01"), line)
         self.assertEqual((record.name, record.levelno), ("autosearch", logging.INFO))
         whole = self.service_line("整图搜索完成").getMessage()
@@ -318,6 +329,41 @@ class TimingLineTests(unittest.TestCase):
         # 请求那一行里的整图搜索就是它那一行的耗时
         self.assertEqual(seconds(line)["整图搜索"], seconds(whole)["耗时"])
         self.food.searchTool.detect.assert_not_called()
+
+    def test_business_search_first_logs_the_parameters_it_was_called_with(self):
+        """进入接口时先写一行这次调用传入的参数，logger 和 show_text 同样的文本，在其他各行之前：
+        上传文件另有文件名、大小和声明的类型；没传的参数不输出；调用方给的值里的换行转义，不会多出一行。
+        """
+        self.post("/api/search/auto/file", files=self.upload(), data={"top_k": "5", "machine_info": "KQ-01\r\n伪造的一行"})
+        start, end = self.request_lines()
+        line, _, trace_id = start.getMessage().rpartition(" | trace_id=")
+        self.assertEqual(
+            line,
+            "业务搜图(上传文件)开始 | 参数=file=q.png, file_size=5, content_type=image/png, top_k=5,"
+            " global_fallback=False, machine_info=KQ-01\\r\\n伪造的一行",
+        )
+        self.assertEqual(start.levelno, logging.INFO)
+        self.assertIn(call(line, trace_id=trace_id), self.platform)
+        self.assertLess(self.records.index(start), self.records.index(self.service_line("整图搜索完成")))
+        self.assertTrue(end.getMessage().startswith("业务搜图(上传文件) | "), end.getMessage())
+        self.assertIn("machine_info=KQ-01\\r\\n伪造的一行 | trace_id=", end.getMessage())  # 最后那一行也一样
+
+        # 图片链接；请求失败（场景不存在）也先有这一行
+        self.post("/api/search/auto/url", status=422, json={
+            "image_url": "https://x.example/a.png", "scene": "missing", "global_fallback": True, "trace_id": "t-7",
+        })
+        start, end = self.request_lines()
+        self.assertEqual(
+            start.getMessage(),
+            "业务搜图(图片链接)开始 | 参数=image_url=https://x.example/a.png, scene=missing, top_k=10,"
+            " global_fallback=True | trace_id=t-7",
+        )
+        self.assertIn(
+            call("业务搜图(图片链接)开始 | 参数=image_url=https://x.example/a.png, scene=missing, top_k=10,"
+                 " global_fallback=True", trace_id="t-7"),
+            self.platform,
+        )
+        self.assertTrue(end.getMessage().startswith("业务搜图(图片链接)失败 | "), end.getMessage())
 
     def test_business_search_adds_the_global_steps_when_it_falls_back(self):
         self.vectors.hits = []

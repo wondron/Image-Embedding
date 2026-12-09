@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 
@@ -52,6 +53,28 @@ def log_timing(
     logger.log(level, "%s | trace_id=%s", message, trace_id)
     show_text(message, trace_id=trace_id, logger_level=level)
 
+
+_LINE_BREAKS = str.maketrans({"\r": "\\r", "\n": "\\n"})
+
+
+def params_text(params: Mapping[str, Any]) -> str:
+    """接口参数的统一写法「key=value, key=value」：没传的参数（None）不输出。
+    值里的换行写成 \\r、\\n：参数来自调用方，这样它们总在这一行里，不会多出一行假日志。
+    """
+    return ", ".join(
+        f"{key}={str(value).translate(_LINE_BREAKS)}" for key, value in params.items() if value is not None
+    )
+
+
+def log_params(logger: logging.Logger, title: str, params: Mapping[str, Any], *, trace_id: str) -> None:
+    """接口收到请求时的统一输出：一行「标题 | 参数=…」（写法见 params_text），同时写 logger 和 show_text，INFO 级别。
+
+    在接口入口、做任何事之前调用，记下这次调用传入的参数；请求结束时再由 log_timing 写耗时行。
+    """
+    message = f"{title} | 参数={params_text(params)}"
+    logger.info("%s | trace_id=%s", message, trace_id)
+    show_text(message, trace_id=trace_id)
+
 #########################################################################
 #使用方法：
 # 1.常用方法：
@@ -68,4 +91,7 @@ def log_timing(
         #...
     #log_timing(logger, "自建库搜图(图片链接)", timer, trace_id=trace_id)
     # -> 自建库搜图(图片链接) | 图像下载 0.120s | embedding推理 0.045s | vector搜索 0.012s | 后处理 0.003s | 总耗时 0.185s
+# 4.接口入参输出（请求进来时，logger 和 show_text 各写一行；没传的参数不输出）：
+    #log_params(logger, "业务搜图(图片链接)开始", {"image_url": url, "scene": None, "top_k": 10}, trace_id=trace_id)
+    # -> 业务搜图(图片链接)开始 | 参数=image_url=https://..., top_k=10
 ##########################################################################

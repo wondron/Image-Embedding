@@ -34,6 +34,14 @@ async def read_upload(
     return data
 
 
+def upload_params(file: UploadFile) -> dict[str, Any]:
+    """上传文件在入参日志（log_helper.log_params）里的几项：文件名、大小（字节）和声明的 MIME 类型。
+
+    在读取之前调用：进入接口时文件已经接收完，size 是收到的全部字节数（超过上限的也是实际大小）。
+    """
+    return {"file": file.filename, "file_size": file.size, "content_type": file.content_type}
+
+
 def form_upload(value: Any) -> UploadFile | None:
     """表单字段的值是上传文件时返回它，否则为 None。"""
     return value if isinstance(value, (UploadFile, StarletteUploadFile)) else None

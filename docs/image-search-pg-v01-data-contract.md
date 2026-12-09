@@ -1151,10 +1151,11 @@ curl -X POST "http://<host>:8320/api/search/auto/file" \
 
 ### 6.6.8 耗时日志（2026-11-19）
 
-每个请求按固定的顺序写几行日志，不管哪一步先结束（同一个 `trace_id`，都同时写平台日志）：先是各步骤自己的一行（logger `svc.auto_search`），最后是请求的一行（logger `autosearch`）。格式都是「标题 | 各阶段 | 耗时 | 其他信息」：
+每个请求按固定的顺序写几行日志，不管哪一步先结束（同一个 `trace_id`，都同时写平台日志）：进入接口时先写一行这次调用传入的参数，然后是各步骤自己的一行（logger `svc.auto_search`），最后是请求的耗时行（请求的这头尾两行 logger 为 `autosearch`）。除了入参那一行，格式都是「标题 | 各阶段 | 耗时 | 其他信息」：
 
 | 行 | 什么时候写 | 阶段 | 其他信息 |
 |---|---|---|---|
+| `业务搜图(上传文件)开始` / `业务搜图(图片链接)开始` | 每个请求，进入接口时的第一行（2026-12-08） | — | `参数=`：这次调用传入的参数；`/file` 另有 `file`（文件名）、`file_size`（收到的字节数）、`content_type`（声明的类型） |
 | `整图搜索完成` / `整图搜索失败` | 每个请求 | embedding推理、vector搜索、后处理（同 `POST /api/search`） | `结果=` 条数；整图有结果时，`已取消=` 列出还在进行、被取消的步骤；失败时 `错误=` |
 | `区域搜索完成` / `区域搜索失败` | 整图没有结果 | 见 §6.6.7 | `检测框=`、`结果=`、`失败=`、`区域检索明细（各框累计）=`、`错误=` |
 | `菜谱识别完成` / `菜谱识别失败` | 整图没有结果 | 见 §6.6.6 | `检测框=`、`结果=`（菜名）、`阈值=`、`各框最相近=`、`错误=` |
@@ -1171,9 +1172,12 @@ curl -X POST "http://<host>:8320/api/search/auto/file" \
 | 等待区域搜索、等待菜谱识别 | 整图没有结果时，整图搜索结束后还要等它们的时间。它们和整图搜索同时开始，都要等同一次检测；先等区域搜索，再等菜谱识别，所以先结束的那个可能是 0 |
 | Global兜底 | 就是兜底那一行的耗时 |
 
-失败的步骤记为「…失败」；请求失败时标题后加「失败」，用 warning 级别。整图有结果时只有两行：
+`参数=` 的写法是 `key=value, key=value`：没传的参数（`null`）不输出，值里的换行写成 `\r`、`\n`（参数来自调用方，这样一个请求的参数总在一行里）。请求失败也先有入参那一行；参数校验不通过（422 `VALIDATION_ERROR`）的请求不进入接口，这两行都没有。
+
+失败的步骤记为「…失败」；请求失败时标题后加「失败」，用 warning 级别。整图有结果时只有三行：
 
 ```text
+业务搜图(上传文件)开始 | 参数=file=dish.jpg, file_size=183244, content_type=image/jpeg, top_k=10, global_fallback=False | trace_id=biz-20261119-0011
 整图搜索完成 | embedding推理 0.045s | vector搜索 0.012s | 后处理 0.003s | 耗时 0.061s | 结果=3 | 已取消=区域搜索、菜谱识别 | trace_id=biz-20261119-0011
 业务搜图(上传文件) | 接收请求 0.310s | 读取上传 0.001s | 整图搜索 0.061s | 总耗时 0.373s | 参数=top_k=10, global_fallback=False | trace_id=biz-20261119-0011
 ```
@@ -1181,6 +1185,7 @@ curl -X POST "http://<host>:8320/api/search/auto/file" \
 整图、区域搜索和菜谱识别都没有结果，走了兜底：
 
 ```text
+业务搜图(图片链接)开始 | 参数=image_url=..., top_k=10, global_fallback=True | trace_id=biz-20261119-0012
 整图搜索完成 | embedding推理 0.045s | vector搜索 0.012s | 后处理 0.003s | 耗时 0.061s | 结果=0 | trace_id=biz-20261119-0012
 区域搜索完成 | 排队 0.000s | 图像解码 0.006s | 目标检测 0.431s | 区域裁剪 0.004s | 区域检索 0.070s | 耗时 0.513s | 检测框=2 | 结果=0 | 区域检索明细（各框累计）=embedding推理 0.060s, vector搜索 0.011s, 后处理 0.003s | trace_id=biz-20261119-0012
 菜谱识别完成 | 排队 0.000s | 图像解码 0.006s | 目标检测 0.431s | 区域裁剪 0.004s | 菜谱推理 0.030s | 耗时 0.472s | 检测框=2 | 结果=[] | 阈值=0.95 | 各框最相近=荷塘小炒 0.9214、清蒸鲈鱼 0.8807 | trace_id=biz-20261119-0012
@@ -1188,7 +1193,7 @@ Global兜底完成 | global搜索 1.204s | 后处理 0.380s | 耗时 1.585s | �
 业务搜图(图片链接) | 接收请求 0.001s | 图像下载 0.120s | 整图搜索 0.061s | 等待区域搜索 0.452s | 等待菜谱识别 0.000s | Global兜底 1.585s | 总耗时 2.221s | 参数=image_url=..., top_k=10, global_fallback=True | trace_id=biz-20261119-0012
 ```
 
-代码：各步骤的那一行在 `backend/app/api/services/auto_search.py`，请求那一行在 `backend/app/api/v1/auto_search.py`；请求到达的时间由 `TraceIdMiddleware`（`backend/app/core/middleware.py`）记下。
+代码：各步骤的那一行在 `backend/app/api/services/auto_search.py`，请求的头尾两行在 `backend/app/api/v1/auto_search.py`（入参行用 `log_params`，`参数=` 的写法是 `params_text`，都在 `backend/app/core/observability/log_helper.py`）；请求到达的时间由 `TraceIdMiddleware`（`backend/app/core/middleware.py`）记下。
 
 ### 6.6.9 逐步排查（模型工具 · 业务搜图，2026-12-02）
 
@@ -1245,7 +1250,7 @@ Global兜底完成 | global搜索 1.204s | 后处理 0.380s | 耗时 1.585s | �
 
 错误：整图搜索失败、参数不合法、图片下载失败等和业务搜图一样（§6.6.4）。目标检测、区域搜索、菜谱识别失败写在那一步里，Global 失败写在 `fallback` 里，都不让请求失败。Global 只在业务搜图会兜底时（`global_fallback=true` 且都没有结果）才调用。
 
-日志：各步骤的那几行和业务搜图一样（同一个 `trace_id`），最后一行的标题是 `模型工具·业务搜图(上传文件)` / `模型工具·业务搜图(图片链接)`（logger `svc.auto_search_trace`），按标题和业务方的请求区分开。
+日志：各步骤的那几行和业务搜图一样（同一个 `trace_id`）。请求自己的头尾两行也和业务搜图一样（logger `svc.auto_search_trace`）：第一行入参，标题 `模型工具·业务搜图(上传文件)开始` / `模型工具·业务搜图(图片链接)开始`，`参数=` 里另有这次换的配置值；最后一行耗时，标题 `模型工具·业务搜图(上传文件)` / `模型工具·业务搜图(图片链接)`。按标题和业务方的请求区分开。
 
 代码：路由 `backend/app/api/v1/tools.py`，编排 `backend/app/api/services/auto_search_trace.py`，测试 `backend/tests/test_auto_search_trace.py`；前端 `frontend/src/features/model-tools/`（`AutoSearchView.tsx`、`autoTrace.ts`）。
 
@@ -1674,6 +1679,7 @@ POST /api/index/url
 | 2026-11-19 | **业务搜图：整图优先，区域搜索**（无表结构变化、无新迁移，请求参数不变）：`POST /api/search/auto/file`、`/url` 同时启动整图搜索、区域搜索和菜谱识别。**整图有结果就直接返回，不再附菜谱识别的结果卡**（行为变化：原来自建库命中时会排一条 `source=recipe` 的卡在后面）。整图没有结果时用区域搜索：GroundingDINO 按新配置段 `AUTO_SEARCH_REGION_CONFIG`（`enabled`、`caption`、`box_threshold`、`text_threshold`、`max_regions`，每次请求都读）检测目标，按框裁剪后逐个查自建库，同一张库图只留最高分，取前 `top_k` 条，结果卡 `details` 多一个 `region`（`label`、`score`、`box` 像素坐标）；菜谱识别的一条仍排在后面。都没有结果才按 `global_fallback` 走 Global。区域搜索失败不让请求失败，耗时行多「目标检测」「区域搜索」两步。`score_threshold=0` 时不做区域搜索。同时修了 GroundingDINO 客户端的三个问题，修之前它在启动时就加载失败：`ground_dino.py` 的语法错误、未定义的 `ORT_LOG_SEVERITY_LEVEL`、模型未加载时漏掉的 `raise`。FE 不用改。见 §6.6.2、§6.6.7 |
 | 2026-11-19 | **业务搜图的耗时日志按步骤拆开**（无表结构变化、无新迁移，接口不变；**日志格式变化**，按旧格式解析日志的要改）：`POST /api/search/auto/file`、`/url` 原来只写一行耗时，同时进行的几步混在一行里，整图和 Global 的「后处理」会加在一起，被丢弃的步骤看不到。现在每一步写自己的一行：整图搜索（embedding推理 / vector搜索 / 后处理）；整图没有结果时再写区域搜索（排队 / 图像解码 / 目标检测 / 区域裁剪 / 区域检索，以及各区域检索步骤的累计）、菜谱识别（建立连接 / 发送请求 / 等待响应 / 接收响应，来自 httpcore 的连接事件，能看出慢在上传还是识别服务）和 Global兜底（global搜索 / 后处理）。最后请求那一行从请求到达服务算起（新增「接收请求」：`/file` 主要是接收上传的文件，原来不算在总耗时里），按顺序列出 接收请求 / 读取上传或图像下载 / 整图搜索 / 等待区域搜索 / 等待菜谱识别 / Global兜底，加起来约等于总耗时。整图有结果时，整图那一行用「已取消=」列出被取消的步骤。同时修了区域搜索的一个问题：请求已经结束（区域搜索被丢弃）之后，还在跑的检测如果失败，asyncio 会报一条 "Task exception was never retrieved" 的 ERROR 日志。见 §6.6.6–§6.6.8 |
 | 2026-11-22 | **菜谱识别改用本地模型，用 GroundingDINO 的检测框**（无表结构变化、无新迁移，请求参数和响应格式不变；**配置和日志变化**）：`POST /api/search/auto/file`、`/url` 的菜谱识别不再调用外部接口（`RECIPE_DETECT_CONFIG.url`、`timeout` 不再使用），改用服务启动时加载的菜谱识别模型（`backend/config/model/recipe/`）。流程：和区域搜索共用同一次 GroundingDINO 检测（参数按 `AUTO_SEARCH_REGION_CONFIG`，一个请求只检测一次；区域搜索关着时照样检测），每个检测框的裁剪图交给模型，和底库菜品的余弦相似度高于新配置项 `RECIPE_DETECT_CONFIG.threshold`（默认 0.95，每次请求都读）的菜名，同名只留一个、按相似度从高到低，作为那一条 `source=recipe` 的结果卡；每个框最多一个菜名，所以菜名数不超过检测框数，可以更少；没有检测框时没有菜名。新配置项 `model_path`、`labels_path`、`use_gpu`（启动时加载并预热；Nacos 改了先加载新模型再替换）。菜谱识别那一行日志改为检测的几步加「菜谱推理」，带 `检测框=`、`阈值=` 和 `各框最相近=`（每个框最相近的菜和相似度），去掉 `输入=`；检测器或模型未就绪时写「菜谱识别已跳过」，`message` 写「菜谱识别没有运行」。删除 `backend/app/clients/recipe_detect.py` 和 `backend/scripts/check_recipe_connectivity.py`。FE 不用改。见 §6.6.2、§6.6.6、§6.6.7 |
+| 2026-12-08 | **业务搜图记录调用时传入的参数**（无表结构变化、无新迁移，接口不变；**日志多一行**）：`POST /api/search/auto/file`、`/url` 和 `POST /api/tools/auto-search/file`、`/url` 进入接口时先写一行这次调用传入的参数，logger 和平台日志（`show_text`）同时写，如 `业务搜图(上传文件)开始 \| 参数=file=dish.jpg, file_size=183244, content_type=image/jpeg, top_k=10, global_fallback=False \| trace_id=…`。上传文件另有文件名、收到的字节数和声明的类型；没传的参数不输出；值里的换行写成 `\r`、`\n`，最后那一行的 `参数=` 也一样。请求失败也有这一行；参数校验不通过（422）的请求不进入接口，没有。按行数或第一行解析日志的要改。见 §6.6.8、§6.6.9 |
 
 ---
 
