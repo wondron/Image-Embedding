@@ -67,9 +67,10 @@ const ran = { status: 'done', reason: null, used: true }
 const TRACE = {
   ok: true, trace_id: 'e2e-auto', elapsed_ms: 812.4, timing: [{ name: '读取上传', ms: 0.2 }, { name: '整图搜索', ms: 60.1 }],
   image: { source: 'file', name: 'dish.png', bytes: 2048, width: 160, height: 90 },
-  request: { scene: 'oven', top_k: 8, score_threshold: 0.6, global_fallback: false, caption: 'food . dish', box_threshold: null, text_threshold: null, max_regions: 2, recipe_threshold: 0.9 },
+  request: { scene: 'oven', top_k: 8, full_score_threshold: 0.6, region_score_threshold: null, global_fallback: false, caption: 'food . dish', box_threshold: null, text_threshold: null, max_regions: 2, recipe_threshold: 0.9 },
   search: {
-    scene: 'oven', scene_name: '一体机', top_k: 8, score_threshold: 0.6, model: 'embeddingcls:v2', collection: 'food_images_v2', dim: 1024, distance: 'cosine',
+    scene: 'oven', scene_name: '一体机', top_k: 8, full_score_threshold: 0.6, region_score_threshold: 0.55,
+    configured_full_score_threshold: 0.8, configured_region_score_threshold: 0.55, model: 'embeddingcls:v2', collection: 'food_images_v2', dim: 1024, distance: 'cosine',
     encoder: { model_path: 'config/model/embedding/multitask_cls.onnx', input_size: [224, 224], interpolation: 'cubic', output_name: 'cls_emb' },
   },
   whole_image: { ...ran, timing: [{ name: 'embedding推理', ms: 45.1 }, { name: 'vector搜索', ms: 12 }, { name: '后处理', ms: 3 }], results: 0, candidates: [near('d', 0.5812, 'below_threshold'), near('a', 0.41, 'below_threshold')] },
@@ -125,19 +126,21 @@ function fieldsOf(body: string, contentType: string): Record<string, unknown> {
   return Object.fromEntries([...body.matchAll(/name="([^"]+)"\r\n\r\n([^\r]*)\r\n/g)].map(([, name, value]) => [name, value]))
 }
 
-/** recipe: one answer for every call, or one per call in turn (the last one repeats). */
+/** recipe, auto: one answer for every call, or one per call in turn (the last one repeats). */
 async function mockApi(
   page: Page, gdino: Answer = { status: 200, json: DETECTIONS }, recipe: Answer | Answer[] = { status: 200, json: RECIPE },
-  auto: Answer = { status: 200, json: TRACE },
+  auto: Answer | Answer[] = { status: 200, json: TRACE },
 ) {
   const calls: ToolCall[] = []
   const recipeAnswers = Array.isArray(recipe) ? [...recipe] : [recipe]
+  const autoAnswers = Array.isArray(auto) ? [...auto] : [auto]
+  const nextAuto = () => (autoAnswers.length > 1 ? autoAnswers.shift()! : autoAnswers[0])
   const answers: Record<string, () => Answer> = {
     '/api/tools/gdino': () => gdino,
     '/api/tools/segment': () => ({ status: 200, json: SEGMENTATION }),
     '/api/tools/recipe': () => (recipeAnswers.length > 1 ? recipeAnswers.shift()! : recipeAnswers[0]),
-    '/api/tools/auto-search/file': () => auto,
-    '/api/tools/auto-search/url': () => auto,
+    '/api/tools/auto-search/file': nextAuto,
+    '/api/tools/auto-search/url': nextAuto,
   }
   await page.route('https://cdn.test/**', route => route.fulfill({ contentType: 'image/png', body: QUERY }))
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
@@ -411,9 +414,12 @@ test('业务搜图：按接口跑一遍，列出每一步的参数和结果，�
   await expect(controls.getByRole('alert')).toHaveText('top_k 要是 1～20 的整数。')
   await expect(run).toBeDisabled()
   await controls.getByLabel('top_k').fill('8')
-  await controls.getByLabel('score_threshold').fill('0.2')
-  await expect(controls.getByRole('alert')).toHaveText('score_threshold 要是 0 或 0.30～1。')
-  await controls.getByLabel('score_threshold').fill('0.6')
+  // the two similarity thresholds are configured values (业务搜图 takes none), replaced here for one call
+  await expect(controls.getByLabel('整图阈值')).toHaveAttribute('placeholder', '配置值')
+  await controls.getByLabel('整图阈值').fill('0.2')
+  await expect(controls.getByRole('alert')).toHaveText('整图阈值要是 0 或 0.30～1。')
+  await expect(run).toBeDisabled()
+  await controls.getByLabel('整图阈值').fill('0.6')
   await controls.getByLabel('场景', { exact: true }).selectOption('oven')
   // Global is paid: off unless asked for
   await expect(controls.getByRole('checkbox', { name: /Global 兜底/ })).not.toBeChecked()
@@ -437,12 +443,13 @@ test('业务搜图：按接口跑一遍，列出每一步的参数和结果，�
   expect(calls[0]).toMatchObject({ multipart: true, filename: true })
   // what is left blank is left to the server and its configuration
   expect(calls[0].fields).toEqual({
-    scene: 'oven', global_fallback: 'false', top_k: '8', score_threshold: '0.6', caption: 'food . dish', max_regions: '2', recipe_threshold: '0.9',
+    scene: 'oven', global_fallback: 'false', top_k: '8', full_score_threshold: '0.6', caption: 'food . dish', max_regions: '2', recipe_threshold: '0.9',
   })
 
   // 1: the closest images with what they lack
   const whole = result.getByRole('region', { name: '第 1 步 整图搜索' })
-  await expect(whole).toContainText('没有达到阈值的图：最相近的一张相似度 0.5812，离 0.6 还差 0.0188。')
+  await expect(whole).toContainText('没有达到整图阈值 0.6 的图：最相近的一张相似度 0.5812，还差 0.0188。')
+  await expect(whole.locator('.as-params > div', { hasText: '整图阈值' })).toContainText('0.6本次')
   await expect(whole.locator('.as-params')).toContainText('一体机（oven）')
   await expect(whole.locator('.as-params')).toContainText('food_images_v2')
   await expect(whole).toContainText('embedding推理 45 ms，vector搜索 12 ms，后处理 3 ms')
@@ -502,6 +509,80 @@ test('业务搜图：按接口跑一遍，列出每一步的参数和结果，�
   await expect(result.locator('.as-steps')).toBeVisible()
   await controls.getByLabel('选择图片', { exact: true }).setInputFiles({ ...query, name: 'other.png' })
   await expect(result).toContainText('还没有业务搜图结果')
+})
+
+test('业务搜图的阈值调节：拖动整图、区域阈值直接看结果怎么变，再按这组阈值重新运行', async ({ page }) => {
+  // what the server answers to the rerun: whole 0.8 (configured, not sent), region 0.9 (sent)
+  const rerun = {
+    ...TRACE, trace_id: 'e2e-auto-2',
+    request: { ...TRACE.request, full_score_threshold: null, region_score_threshold: 0.9 },
+    search: { ...TRACE.search, full_score_threshold: 0.8, region_score_threshold: 0.9 },
+    region_search: { ...TRACE.region_search, results: 0, regions: TRACE.region_search.regions.map(region => ({ ...region, candidates: region.candidates.map(item => ({ ...item, status: 'below_threshold' })) })) },
+    answer: { ...TRACE.answer, trace_id: 'e2e-auto-2', items: [TRACE.answer.items[1]] },
+  }
+  const calls = await mockApi(page, undefined, undefined, [{ status: 200, json: TRACE }, { status: 200, json: rerun }])
+  await page.goto('/?view=tools&tool=auto')
+  const controls = page.getByRole('region', { name: '调用参数' })
+  await controls.getByLabel('选择图片', { exact: true }).setInputFiles(query)
+  await controls.getByLabel('整图阈值').fill('0.6')
+  await controls.getByRole('button', { name: '开始排查' }).click()
+
+  const result = page.getByRole('region', { name: '每一步的参数和结果' })
+  const tuner = result.getByRole('region', { name: '阈值调节' })
+  const conclusion = result.locator('.as-conclusion')
+  const answer = result.getByRole('region', { name: '业务搜图返回的结果' })
+  await expect(tuner).toContainText('配置值（AUTO_SEARCH_CONFIG）：整图 0.8，区域 0.55')
+  await expect(tuner.getByLabel('整图阈值的数值')).toHaveValue('0.6')
+  await expect(tuner.getByLabel('区域阈值的数值')).toHaveValue('0.55')
+  await expect(tuner).toContainText('整图 0 条')
+  await expect(tuner).toContainText('区域合并后 1 条')
+
+  // a lower whole-image threshold (the slider): the closest image (0.5812) comes back and 业务搜图 stops there
+  await tuner.getByLabel('整图阈值', { exact: true }).fill('0.5')
+  await expect(conclusion).toContainText('返回整图搜索的 1 条结果。业务搜图到这里就结束了，后面几步的结果不用。')
+  await expect(conclusion).toContainText('按调节后的阈值（整图 0.5，区域 0.55）推算，没有重新调用。')
+  await expect(tuner.getByLabel('整图阈值的数值')).toHaveValue('0.5')
+  await expect(tuner).toContainText('整图 1 条')
+  await expect(tuner).toContainText('区域合并后 1 条（业务搜图用不到）')
+  const whole = result.getByRole('region', { name: '第 1 步 整图搜索' })
+  await expect(whole.locator('.as-params > div', { hasText: '整图阈值' })).toContainText('0.5调节中')
+  await expect(whole.getByRole('list', { name: '整图最相近的图' }).getByRole('listitem').first()).toContainText('返回')
+  for (const name of ['第 2 步 目标检测', '第 3 步 区域搜索', '第 4 步 菜谱识别']) await expect(result.getByRole('region', { name })).toContainText('业务搜图不走这一步')
+  await expect(answer.locator('.source-badge')).toHaveText(['自建'])
+  await expect(answer).toContainText('按调节后的阈值')
+  // no whole-image threshold: everything close comes back
+  await tuner.getByRole('checkbox', { name: '不设阈值' }).first().check()
+  await expect(conclusion).toContainText('返回整图搜索的 2 条结果。')
+  await expect(tuner.getByLabel('整图阈值', { exact: true })).toBeDisabled()
+  await tuner.getByRole('checkbox', { name: '不设阈值' }).first().uncheck()
+  await expect(tuner.getByLabel('整图阈值的数值')).toHaveValue('0.5')
+
+  // back to the call's, then a stricter region threshold: only the recipe card is left
+  await tuner.getByRole('button', { name: /^回到这次调用的阈值/ }).click()
+  await expect(conclusion).toHaveText('整图没有达到阈值的结果，返回区域搜索的 1 条结果和菜谱识别的一条结果。')
+  await tuner.getByLabel('区域阈值的数值').fill('0.9')
+  await expect(conclusion).toContainText('整图没有达到阈值的结果，返回菜谱识别的一条结果。')
+  await expect(result.getByRole('region', { name: '第 3 步 区域搜索' })).toContainText('没有达到区域阈值 0.9 的图：最相近的一张（#1 框搜到的）相似度 0.8300，还差 0.0700。')
+  await expect(answer.locator('.source-badge')).toHaveText(['菜谱识别'])
+  // a value out of range is not taken
+  await tuner.getByLabel('区域阈值的数值').fill('0.2')
+  await expect(tuner.getByLabel('区域阈值的数值')).toHaveAttribute('aria-invalid', 'true')
+  await expect(conclusion).toContainText('返回菜谱识别的一条结果。')
+  await tuner.getByLabel('区域阈值的数值').fill('0.9')
+  expect(calls).toHaveLength(1) // all of it in the browser
+
+  // the configured whole-image threshold with the region threshold tried: run again with them
+  await tuner.getByLabel('整图阈值的数值').fill('0.8')
+  await tuner.getByRole('button', { name: '按这组阈值重新运行' }).click()
+  await expect(result.getByRole('region', { name: '阈值调节' }).getByLabel('区域阈值的数值')).toHaveValue('0.9')
+  expect(calls).toHaveLength(2)
+  // the configured value is left blank, as on the left
+  expect(calls[1].fields).toEqual({ scene: 'general', global_fallback: 'false', region_score_threshold: '0.9' })
+  await expect(controls.getByLabel('整图阈值')).toHaveValue('')
+  await expect(controls.getByLabel('区域阈值')).toHaveValue('0.9')
+  await expect(conclusion).toHaveText('整图没有达到阈值的结果，返回菜谱识别的一条结果。')
+  await expect(result.locator('.as-tuned')).toHaveCount(0)
+  await expect(result.getByRole('region', { name: '第 3 步 区域搜索' }).locator('.as-params > div', { hasText: '区域阈值' })).toContainText('0.9本次')
 })
 
 test('业务搜图：整图有结果时标出业务搜图不走的几步；没做的步骤说明原因', async ({ page }) => {

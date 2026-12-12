@@ -30,12 +30,13 @@ export interface BatchSearchResult {
  * Where a run searches, and with what (read when the run starts, so every image of a run gets the same):
  * - local: 自建库 through 多图搜索 (POST /api/search/batch/files), LOCAL_BATCH_SIZE images per request;
  * - global: 现网 Global, one request per image;
- * - auto: 业务搜图 (自建库优先, Global 兜底), one request per image.
+ * - auto: 业务搜图 (自建库优先, Global 兜底), one request per image; its thresholds are the server's
+ *   (AUTO_SEARCH_CONFIG), not sent.
  */
 export type BatchSearchRequest =
   | { target: 'local'; scene: string; /** null = the server default; 0 = no threshold. */ scoreThreshold: number | null }
   | { target: 'global'; /** omitted = the server default. */ searchNum?: number }
-  | { target: 'auto'; scene: string; scoreThreshold: number | null; topK: number; globalFallback: boolean }
+  | { target: 'auto'; scene: string; topK: number; globalFallback: boolean }
 
 interface BatchSearchPanelProps {
   baseUrl: string
@@ -82,8 +83,7 @@ async function searchGroup(group: readonly SearchJob[], request: BatchSearchRequ
   const response = request.target === 'global'
     ? await searchGlobalImages({ file: job.file, baseUrl, signal, searchNum: request.searchNum })
     : await searchAutoImages({
-      file: job.file, baseUrl, signal, scene: request.scene, scoreThreshold: request.scoreThreshold,
-      topK: request.topK, globalFallback: request.globalFallback,
+      file: job.file, baseUrl, signal, scene: request.scene, topK: request.topK, globalFallback: request.globalFallback,
     })
   outcomes.set(job.id, { response, elapsed: seconds() })
   return outcomes

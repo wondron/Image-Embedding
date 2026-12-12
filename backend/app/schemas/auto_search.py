@@ -3,9 +3,11 @@
 用整图查自建库；整图没有结果时，用 GroundingDINO 在图里找到的区域（AUTO_SEARCH_REGION_CONFIG）
 和在这些区域里识别出的菜名（RECIPE_DETECT_CONFIG），它们和整图搜索同时启动，最后合并；都没有
 结果时，用 Global 搜图作为可选兜底（app.api.services.auto_search）。
+请求里没有相似度阈值：整图搜索和区域搜索各用配置里自己的那个（AUTO_SEARCH_CONFIG 的
+full_score_threshold、region_score_threshold）。
 items[] 是各通道共用的结果卡（app.schemas.search_hit），每张卡的第一个字段是 source：
 它来自哪个通道。和通道有关的信息在结果卡上，不在外层：自建库结果卡的 details 说明是否
-带加热信息（outputs_heating）。fallback 说明 Global 搜图的情况，也就说明了 items 为空时
+带加热信息（outputs_heating），以及它是整图搜索还是区域搜索找到的（match）。fallback 说明 Global 搜图的情况，也就说明了 items 为空时
 的原因。
 """
 
@@ -25,13 +27,10 @@ SCENE_DOC = (
     "只作用于自建库：按场景过滤、场景类别名和加热信息都按它；Global 不分场景"
 )
 TOP_K_DOC = (
-    f"最多返回多少条，1～{TOP_K_MAX}，默认 {TOP_K_DEFAULT}。自建库：相似度达到 score_threshold 的前 top_k 条"
-    "（区域搜索时每个检测框各取 top_k 条，合并后再取 top_k 条）；"
+    f"最多返回多少条，1～{TOP_K_MAX}，默认 {TOP_K_DEFAULT}。自建库：相似度达到阈值的前 top_k 条"
+    "（区域搜索时每个检测框各取 top_k 条，合并后再取 top_k 条）；阈值不在请求里，整图搜索和区域搜索"
+    "各用配置 AUTO_SEARCH_CONFIG 的 full_score_threshold、region_score_threshold。"
     "Global 兜底：向上游要 top_k 条。菜谱识别的那一条结果卡不占这个数量"
-)
-SCORE_THRESHOLD_DOC = (
-    "自建库的相似度阈值，整图和区域搜索都用它：不传为 0.8；0 表示不设阈值（总是返回最相近的 top_k 条，"
-    "也就不做区域搜索、不会走兜底）；其余取值 0.30～1，超出范围返回 SEARCH_BAD_SCORE_THRESHOLD"
 )
 GLOBAL_FALLBACK_DOC = (
     "整图和区域搜索都没有达到阈值的结果、菜谱识别（开启时）也没有识别到菜名时，是否用现网 Global 搜图兜底；"
@@ -46,7 +45,8 @@ MACHINE_INFO_DOC = f"调用方设备信息（如设备型号），只用于日�
 
 class AutoSearchUrlRequest(BaseModel):
     """POST /api/search/auto/url 的 JSON 请求体。未知字段会被拒绝（422），这样拼错的或过时的
-    参数名（img_url、search_num、global_switch）不会被悄悄忽略。
+    参数名（img_url、search_num、global_switch，以及 2026-12-10 起不再接收的 score_threshold）
+    不会被悄悄忽略。
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -56,7 +56,6 @@ class AutoSearchUrlRequest(BaseModel):
     )
     scene: str | None = Field(default=None, description=SCENE_DOC)
     top_k: int = Field(default=TOP_K_DEFAULT, ge=1, le=TOP_K_MAX, description=TOP_K_DOC)
-    score_threshold: float | None = Field(default=None, description=SCORE_THRESHOLD_DOC)
     global_fallback: bool = Field(default=False, description=GLOBAL_FALLBACK_DOC)
     trace_id: str | None = Field(default=None, description=TRACE_ID_DOC)
     machine_info: str | None = Field(default=None, max_length=MACHINE_INFO_MAX_LENGTH, description=MACHINE_INFO_DOC)
@@ -83,10 +82,11 @@ class AutoSearchHit(SearchHitBase, _CardSource):
         default_factory=dict,
         description=(
             "其余字段，内容按来源。source=self：同 POST /api/search 的 details——id、category_id、category、"
-            "scenes、scene_label（场景有标签映射时）、label_status、images[]，另有 outputs_heating（布尔）："
-            "这条结果是否带加热信息，按场景配置；为 true 时另有六个食物字段和 heating_group。"
-            "区域搜索的结果另有 region：{label 检测到的类别, score 检测置信度, box [x1, y1, x2, y2] 查询图上的像素坐标}，"
-            "整图搜索的结果没有 region。"
+            "scenes（这张库图所属的场景 code，和怎么搜到它无关）、scene_label（场景有标签映射时）、label_status、"
+            "images[]，另有 match：这条结果是哪一次搜索找到的，full 整图搜索（全局）、region 区域搜索（局部）；"
+            "outputs_heating（布尔）：这条结果是否带加热信息，按场景配置；为 true 时另有六个食物字段和 heating_group。"
+            "区域搜索的结果（match=region）另有 region：{label 检测到的类别, score 检测置信度, "
+            "box [x1, y1, x2, y2] 查询图上的像素坐标}，整图搜索的结果没有 region。"
             "source=global：同 Global 搜图的 details——rank、page_url、site、images[]、document_info。"
             "source=recipe：{}"
         ),

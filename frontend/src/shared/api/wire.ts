@@ -425,14 +425,14 @@ export type PredictHitWire = SearchHitBaseWire<PredictHitDetailsWire>
 /**
  * schemas/auto_search.py AutoSearchUrlRequest — the JSON body of POST /api/search/auto/url; the
  * file route (multipart) takes the same names as form fields. The server refuses unknown fields.
+ * There is no similarity threshold: the whole-image search and the region search each use their own
+ * from the server's configuration (AUTO_SEARCH_CONFIG); `score_threshold` is refused since 2026-12-10.
  */
 export interface AutoSearchUrlRequestWire {
   image_url: string
   scene?: string | null
   /** 1–20, default 10: the self-built top-K over the threshold, or how many results Global is asked for. */
   top_k?: number
-  /** 自建库 only. Omit/null = 0.55; 0 = no threshold (never falls back); else [0.30, 1]. */
-  score_threshold?: number | null
   /** Ask 现网 Global when the whole image, region search and 菜谱识别 (those on) all have nothing; default false. */
   global_fallback?: boolean
   trace_id?: string | null
@@ -455,6 +455,12 @@ export interface AutoSearchSelfDetailsWire extends SearchHitDetailsWire {
    * from older servers, which said it on the envelope.
    */
   outputs_heating?: boolean
+  /**
+   * Which search found it: 'full' the whole image (整图, 全局), 'region' a box of it (区域, 局部). The rest of the details are
+   * the library image's own (`scenes` are the scenes it belongs to), the same whichever search found
+   * it. Absent from servers before 2026-12-10, where `region` alone tells them apart.
+   */
+  match?: 'full' | 'region'
   /**
    * Region search only (the whole image had nothing): the GroundingDINO box of the query image
    * whose crop found this hit. Absent for whole-image hits.
@@ -1058,6 +1064,10 @@ export interface RecipeToolResponseWire {
 
 /** schemas/auto_search_trace.py AutoSearchTraceOverrides — configured values replaced for one request. */
 export interface AutoSearchTraceOverridesWire {
+  /** AUTO_SEARCH_CONFIG.full_score_threshold: 0 (none) or [0.30, 1]; else SEARCH_BAD_SCORE_THRESHOLD. */
+  full_score_threshold?: number | null
+  /** AUTO_SEARCH_CONFIG.region_score_threshold, as above. */
+  region_score_threshold?: number | null
   /** AUTO_SEARCH_REGION_CONFIG.caption. */
   caption?: string | null
   /** AUTO_SEARCH_REGION_CONFIG.box_threshold. */
@@ -1116,16 +1126,20 @@ export interface AutoSearchTraceResponseWire {
   request: Required<AutoSearchTraceOverridesWire> & {
     scene: string | null
     top_k: number
-    score_threshold: number | null
     global_fallback: boolean
   }
-  /** What the library is searched with, the whole image and every box alike. */
+  /** What the library is searched with, the whole image and every box alike but for the thresholds. */
   search: {
     scene: string
     scene_name: string | null
     top_k: number
-    /** In effect; 0 = none. */
-    score_threshold: number
+    /** The whole-image search's threshold in effect for this call; 0 = none. */
+    full_score_threshold: number
+    /** Every box's threshold in effect for this call; 0 = none. */
+    region_score_threshold: number
+    /** AUTO_SEARCH_CONFIG's, what 业务搜图 itself uses; null when the section cannot be used. */
+    configured_full_score_threshold: number | null
+    configured_region_score_threshold: number | null
     model: string
     collection: string
     dim: number

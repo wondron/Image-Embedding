@@ -12,7 +12,8 @@
                -> 每个框裁剪出来（BGR；区域搜索要用时再编码成 JPEG，编码方式和上传的一样）
     区域搜索（run_region_search）：
         每个框的裁剪图（JPEG）像 POST /api/search/batch 那样搜索
-        （search_images）：每个都用请求的 scene、top_k 和 score_threshold
+        （search_images）：每个都用请求的 scene、top_k，以及区域阈值
+        （AUTO_SEARCH_CONFIG.region_score_threshold，和整图搜索的阈值分开设置）
         -> 所有框的结果：每张已存图片只留一条（相似度最高的），按相似度从高到低，
            最多 top_k 条；details.region 说明是哪个框找到的
 
@@ -317,7 +318,7 @@ async def run_region_search(
     *,
     scene: str | None,
     top_k: int,
-    score_threshold: float | None,
+    score_threshold: float,
     trace_id: str,
     timer: timer_tool | None = None,
     explain: bool = False,
@@ -325,6 +326,7 @@ async def run_region_search(
     """等检测结果（detect_regions 的任务，要了 JPEG），搜索每个框的裁剪图、合并。失败是结果的一部分，
     不是异常：这一步的任何问题都不能让业务搜图失败。检测和菜谱识别共用：这一步被取消时，检测照常进行。
 
+    score_threshold：每个框搜索用的相似度阈值，调用方给的区域阈值（0 为不设阈值）。
     timer：这次区域搜索的计时器，记录 排队 / 图像解码 / 目标检测 / 区域裁剪（检测的几步）和
     区域检索（见模块说明）。被取消时只有已经结束的几步。
     explain：每个框的结果（entries）另附它最相近的几张图（search_images 的 explain）。

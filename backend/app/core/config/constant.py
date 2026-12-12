@@ -28,6 +28,11 @@ IMAGE_STORAGE_DEFAULT_BUCKET = "image-embedding"
 IMAGE_STORAGE_DEFAULT_PUBLIC_BASE_URL = "https://cdn.example.local/image-embedding"
 IMAGE_STORAGE_DEFAULT_REGION = "us-east-1"
 
+# 自建库相似度阈值的取值范围（契约 §3.2.1）：0 表示不设阈值，其余要在这个范围内。
+# 请求的 score_threshold（POST /api/search、/api/search/batch/*）和配置里业务搜图的两个阈值（AUTO_SEARCH_CONFIG）都按它
+SCORE_THRESHOLD_MIN = 0.30
+SCORE_THRESHOLD_MAX = 1.0
+
 # GroundingDINO 的 onnxruntime 日志级别（app.clients.ground_dino）：0 verbose、1 info、2 warning、3 error、4 fatal。
 # 用 3：CUDA 上它的图会刷大量 Memcpy 节点之类的 warning
 ORT_LOG_SEVERITY_LEVEL = 3

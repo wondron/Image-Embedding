@@ -1,4 +1,6 @@
-"""score_threshold 解析：auto 缺省 0.8，search/batch 缺省仍 0.55。"""
+"""相似度阈值：search/batch 的 score_threshold 取自请求，缺省 0.55；业务搜图的两个阈值取自配置
+（AUTO_SEARCH_CONFIG，整图搜索和区域搜索各一个），缺省 0.8，请求里没有。取值范围是同一个。
+"""
 
 import math
 import unittest
@@ -8,16 +10,21 @@ from unittest.mock import Mock, patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.api.v1 import auto_search as auto_routes
 from app.api.v1 import batch_search as batch_routes
 from app.api.v1 import retrieval as search_routes
+from app.bootstrap import lifespan
 from app.bootstrap.state import ApplicationState
 from app.core import errors as err
+from app.core.config.constant import SCORE_THRESHOLD_MAX, SCORE_THRESHOLD_MIN
+from app.core.config.settings import AutoSearchSettings
 from app.core.exceptions import register_exception_handlers
-from app.schemas.auto_search import SCORE_THRESHOLD_DOC
+from app.schemas.auto_search import AutoSearchUrlRequest
 from app.services.retrieval.active_model import ActiveModel
 from app.services.retrieval.score_threshold import (
-    DEFAULT_AUTO_SCORE_THRESHOLD,
     DEFAULT_SCORE_THRESHOLD,
+    MAX_SCORE_THRESHOLD,
+    MIN_SCORE_THRESHOLD,
     resolve_score_threshold,
 )
 from app.services.retrieval.search_image import SearchImageUseCase
@@ -43,12 +50,10 @@ def use_case():
 class ResolveScoreThresholdTests(unittest.TestCase):
     def test_shared_default_remains_0_55(self):
         self.assertEqual(DEFAULT_SCORE_THRESHOLD, 0.55)
-        self.assertEqual(DEFAULT_AUTO_SCORE_THRESHOLD, 0.8)
         self.assertEqual(resolve_score_threshold(None), 0.55)
         self.assertEqual(resolve_score_threshold(), 0.55)
 
-    def test_auto_default_is_0_8(self):
-        self.assertEqual(resolve_score_threshold(None, default=DEFAULT_AUTO_SCORE_THRESHOLD), 0.8)
+    def test_another_default_can_be_given(self):
         self.assertEqual(resolve_score_threshold(None, default=0.8), 0.8)
 
     def test_explicit_legal_values(self):
@@ -148,9 +153,135 @@ class SearchAndBatchDefaultTests(unittest.TestCase):
         self.assertIsNone(search.execute.call_args.kwargs["score_threshold"])
         self.assertEqual(resolve_score_threshold(search.execute.call_args.kwargs["score_threshold"]), 0.55)
 
-    def test_auto_schema_documents_the_0_8_default(self):
-        self.assertIn("不传为 0.8", SCORE_THRESHOLD_DOC)
-        self.assertNotIn("不传为 0.55", SCORE_THRESHOLD_DOC)
+
+class AutoSearchSettingsTests(unittest.TestCase):
+    """AUTO_SEARCH_CONFIG：业务搜图整图搜索和区域搜索的相似度阈值，各用各的。"""
+
+    def section(self, **values):
+        return AutoSearchSettings.from_config({"AUTO_SEARCH_CONFIG": values})
+
+    def test_without_the_section_both_are_0_8(self):
+        self.assertEqual(AutoSearchSettings(), AutoSearchSettings(full_score_threshold=0.8, region_score_threshold=0.8))
+        for config in ({}, {"AUTO_SEARCH_CONFIG": None}, {"AUTO_SEARCH_CONFIG": {}}):
+            with self.subTest(config=config):
+                self.assertEqual(AutoSearchSettings.from_config(config), AutoSearchSettings())
+
+    def test_each_is_set_on_its_own_and_the_other_keeps_its_default(self):
+        self.assertEqual(
+            self.section(full_score_threshold=0.9), AutoSearchSettings(full_score_threshold=0.9, region_score_threshold=0.8)
+        )
+        self.assertEqual(
+            self.section(region_score_threshold=0.45), AutoSearchSettings(full_score_threshold=0.8, region_score_threshold=0.45)
+        )
+        self.assertEqual(
+            self.section(full_score_threshold=0.85, region_score_threshold=0.6),
+            AutoSearchSettings(full_score_threshold=0.85, region_score_threshold=0.6),
+        )
+
+    def test_yaml_scalars_are_coerced_and_an_empty_value_is_the_default(self):
+        settings = self.section(full_score_threshold="0.75", region_score_threshold=1)
+        self.assertEqual(settings, AutoSearchSettings(full_score_threshold=0.75, region_score_threshold=1.0))
+        self.assertEqual(self.section(full_score_threshold="", region_score_threshold=None), AutoSearchSettings())
+
+    def test_zero_turns_a_threshold_off_and_the_range_is_the_one_of_score_threshold(self):
+        self.assertEqual((SCORE_THRESHOLD_MIN, SCORE_THRESHOLD_MAX), (0.30, 1.0))
+        self.assertEqual((MIN_SCORE_THRESHOLD, MAX_SCORE_THRESHOLD), (SCORE_THRESHOLD_MIN, SCORE_THRESHOLD_MAX))
+        self.assertEqual(
+            self.section(full_score_threshold=0, region_score_threshold="0"),
+            AutoSearchSettings(full_score_threshold=0.0, region_score_threshold=0.0),
+        )
+        for value in (0, 0.30, 0.55, 0.8, 1):
+            with self.subTest(value=value):
+                # 配置里能写的值，就是 POST /api/search 的 score_threshold 能传的值
+                self.assertEqual(self.section(region_score_threshold=value).region_score_threshold, resolve_score_threshold(value))
+
+    def test_a_value_that_cannot_be_used_names_its_key(self):
+        for key in ("full_score_threshold", "region_score_threshold"):
+            for value in (0.1, 0.29, 1.01, -1, "nan", "inf", "high", True, False, [0.8]):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError) as raised:
+                    self.section(**{key: value})
+                self.assertIn(f"AUTO_SEARCH_CONFIG.{key}", str(raised.exception))
+        with self.assertRaises(ValueError) as raised:
+            AutoSearchSettings.from_config({"AUTO_SEARCH_CONFIG": 0.8})
+        self.assertIn("AUTO_SEARCH_CONFIG must be a mapping", str(raised.exception))
+
+
+class AutoSearchConfigReloadTests(unittest.TestCase):
+    """启动和 Nacos 重读配置时的 AUTO_SEARCH_CONFIG：写错的那次更新不生效，改对的不用重启就用上。"""
+
+    def setUp(self):
+        self.embedder = SimpleNamespace(model_path="embedding.onnx", warmup=Mock())
+        for name, replacement in (
+            ("create_embedder", Mock(return_value=self.embedder)),
+            ("create_food_service", Mock(side_effect=lambda config, embedding: SimpleNamespace(embeddingTool=embedding))),
+        ):
+            patched = patch.object(lifespan, name, replacement)
+            patched.start()
+            self.addCleanup(patched.stop)
+        self.config = {"AUTO_SEARCH_CONFIG": {"full_score_threshold": 0.8, "region_score_threshold": 0.8}}
+        self.runtime = ApplicationState(
+            config=self.config, config_info={"source": "test"}, http_client=Mock(),
+            settings=SimpleNamespace(
+                warmup=SimpleNamespace(enabled=False, embedding_runs=0, groundingdino_runs=0, segment_runs=0, recipe_runs=0),
+                application=SimpleNamespace(env="test"),
+                config=SimpleNamespace(yaml_path="config/param/config.yaml"),
+            ),
+        )
+        self.provider = Mock()
+        self.provider.source_info.return_value = {}
+
+    def reload(self, config):
+        return lifespan.apply_nacos_config_update(self.runtime, self.provider, SimpleNamespace(config=config, data_ids=("x",)))
+
+    def test_new_thresholds_are_published_and_logged(self):
+        updated = {"AUTO_SEARCH_CONFIG": {"full_score_threshold": 0.9, "region_score_threshold": 0.6}}
+        with self.assertLogs("lifespan", level="INFO") as logs:
+            self.assertTrue(self.reload(updated))
+        self.assertIs(self.runtime.config, updated)
+        self.assertEqual(AutoSearchSettings.from_config(self.runtime.config), AutoSearchSettings(0.9, 0.6))
+        (line,) = [record.getMessage() for record in logs.records if "业务搜图阈值" in record.getMessage()]
+        self.assertIn("整图=0.9 | 区域=0.6", line)
+
+        # 别的配置变了、这一节没变：不重复记
+        other = {**updated, "GLOBAL_FILTER": {"switch": False}}
+        with self.assertLogs("lifespan", level="INFO") as logs:
+            self.assertTrue(self.reload(other))
+        self.assertEqual([record.getMessage() for record in logs.records if "业务搜图阈值" in record.getMessage()], [])
+
+    def test_an_update_with_a_threshold_that_cannot_be_used_is_refused_before_any_model_is_loaded(self):
+        for section in ({"region_score_threshold": 1.8}, {"full_score_threshold": "high"}, "0.8"):
+            with self.subTest(section=section):
+                with self.assertLogs("lifespan", level="ERROR"):
+                    self.assertFalse(self.reload({"AUTO_SEARCH_CONFIG": section}))
+                self.assertIs(self.runtime.config, self.config)  # 继续用原来的配置
+                self.assertIn("AUTO_SEARCH_CONFIG", self.runtime.config_info["last_reload_error"])
+        lifespan.create_embedder.assert_not_called()
+        lifespan.create_food_service.assert_not_called()
+
+    def test_startup_logs_the_thresholds_or_the_mistake_and_goes_on(self):
+        with self.assertLogs("lifespan", level="INFO") as logs:
+            lifespan.check_auto_search_config({})
+        self.assertIn("业务搜图阈值 | 整图=0.8 | 区域=0.8", logs.records[0].getMessage())
+        with self.assertLogs("lifespan", level="ERROR") as logs:
+            lifespan.check_auto_search_config({"AUTO_SEARCH_CONFIG": {"full_score_threshold": 0.1}})
+        self.assertIn("AUTO_SEARCH_CONFIG.full_score_threshold", logs.records[0].getMessage())
+
+
+class AutoSearchRequestTests(unittest.TestCase):
+    """业务搜图的请求里没有相似度阈值。"""
+
+    def test_neither_route_documents_a_threshold_parameter(self):
+        self.assertNotIn("score_threshold", AutoSearchUrlRequest.model_fields)
+        app = FastAPI()
+        app.include_router(auto_routes.router)
+        schema = app.openapi()
+        form = schema["paths"]["/api/search/auto/file"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]
+        (form_name,) = [name for name in schema["components"]["schemas"] if form.get("$ref", "").endswith(f"/{name}")]
+        for name in (form_name, "AutoSearchUrlRequest"):
+            with self.subTest(schema=name):
+                properties = schema["components"]["schemas"][name]["properties"]
+                self.assertIn("top_k", properties)
+                self.assertEqual([key for key in properties if "threshold" in key], [])
 
 
 if __name__ == "__main__":

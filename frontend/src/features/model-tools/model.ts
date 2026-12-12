@@ -251,7 +251,10 @@ export function topKFrom(text: string): number | null | undefined {
   return countFrom(text, AUTO_TOP_K_MAX)
 }
 
-/** 业务搜图's score_threshold typed by hand: 0 (none) or 0.30–1; null when blank (the server's 0.55); undefined when it is not one. */
+/**
+ * One of 业务搜图's similarity thresholds (整图, 区域) typed by hand: 0 (none) or 0.30–1; null when blank
+ * (AUTO_SEARCH_CONFIG's); undefined when it is not one.
+ */
 export function scoreThresholdFrom(text: string): number | null | undefined {
   const value = thresholdFrom(text)
   return typeof value === 'number' && value !== 0 && value < SCORE_MIN ? undefined : value

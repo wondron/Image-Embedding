@@ -604,6 +604,21 @@ main { flex: 1; min-height: 0; width: 100%; max-width: none; padding: 14px; marg
   color: var(--muted);
   line-height: 1.45;
 }
+/* 业务搜图 sends no threshold: what it uses instead, and where to try others (模型工具 · 业务搜图) */
+.auto-threshold-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: 0 0 4px;
+  padding: 10px 12px;
+  border: 1px solid #e1e6ee;
+  border-radius: 8px;
+  background: #f7f8fa;
+}
+.auto-threshold-note > .score-threshold-header { flex: 1 1 220px; min-width: 0; }
+.auto-threshold-note > .text-button { flex-shrink: 0; font-size: 13px; }
 
 /* M6 scene select + heating + label panel */
 .scene-select {

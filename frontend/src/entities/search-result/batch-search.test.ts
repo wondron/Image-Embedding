@@ -41,13 +41,14 @@ it('keeps per-image failures, empty successes, timing, and heating flags separat
   expect(() => toBatchSearchResponse({ ok: true })).toThrow('格式')
 })
 
-it('business search uses image_url for JSON and file/form fields for uploads', async () => {
+it('business search uses image_url for JSON and file/form fields for uploads, and sends no threshold', async () => {
   const fetch = vi.fn().mockImplementation(() => Promise.resolve(json({ ok: true, trace_id: 't', scene: 'general', items: [], fallback: { status: 'disabled' } })))
   vi.stubGlobal('fetch', fetch)
-  await searchAutoImages({ url: 'https://example.test/a.png', scene: 'device', topK: 3, globalFallback: false, scoreThreshold: 0 })
+  await searchAutoImages({ url: 'https://example.test/a.png', scene: 'device', topK: 3, globalFallback: false })
   expect(fetch.mock.calls[0][0]).toBe('/api/search/auto/url')
-  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ image_url: 'https://example.test/a.png', scene: 'oven', top_k: 3, global_fallback: false, score_threshold: 0 })
-  await searchAutoImages({ file: new File(['x'], 'a.png'), globalFallback: true, scoreThreshold: null })
+  // the whole image and the regions each use the server's threshold (AUTO_SEARCH_CONFIG): the request has none
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ image_url: 'https://example.test/a.png', scene: 'oven', top_k: 3, global_fallback: false })
+  await searchAutoImages({ file: new File(['x'], 'a.png'), globalFallback: true })
   expect(fetch.mock.calls[1][0]).toBe('/api/search/auto/file')
   const form = fetch.mock.calls[1][1].body as FormData
   expect(form.get('file')).toBeInstanceOf(File)

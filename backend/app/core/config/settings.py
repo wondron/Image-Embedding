@@ -39,6 +39,8 @@ from app.core.config.constant import (
     PG_CONNECT_TIMEOUT_SECONDS,
     PG_DEFAULT_PORT,
     PG_DRIVER,
+    SCORE_THRESHOLD_MAX,
+    SCORE_THRESHOLD_MIN,
     SERVICE_NAME,
     VERSION,
 )
@@ -465,6 +467,54 @@ class RecipeDetectSettings:
         return settings
 
 
+def _score_threshold(section: Mapping[str, Any], name: str, key: str, default: float) -> float:
+    """配置里的一个自建库相似度阈值：0（不设阈值），或 SCORE_THRESHOLD_MIN～SCORE_THRESHOLD_MAX；
+    没写时为 default。其他值抛出 ValueError，指出是哪一项。
+    """
+    if isinstance(section.get(key), bool):  # float(True) 是 1.0：true / false 不当成阈值
+        raise ValueError(f"{name}.{key} must be a number, got {section.get(key)!r}")
+    value = _number(section, name, key, default, float)
+    if value == 0:
+        return 0.0
+    if SCORE_THRESHOLD_MIN <= value <= SCORE_THRESHOLD_MAX:  # NaN 也不通过
+        return value
+    raise ValueError(
+        f"{name}.{key} must be 0 (no threshold) or between {SCORE_THRESHOLD_MIN} and {SCORE_THRESHOLD_MAX}, "
+        f"got {value!r}"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class AutoSearchSettings:
+    """业务搜图搜自建库的相似度阈值，取自 AUTO_SEARCH_CONFIG：整图搜索（全局）和区域搜索（局部）
+    各用各的（app.api.services.auto_search）。业务搜图接口不接收阈值，只按这里的。
+
+    每次请求都解析，所以 Nacos 里的修改不用重启就生效；没有这一节时两个都是默认值。取值和
+    POST /api/search 的 score_threshold 一样：0 表示不设阈值，其余 0.30～1。写错时 from_config
+    抛出 ValueError（指出是哪一项）：业务搜图返回 NOT_READY；在 Nacos 上改错的那次更新不生效，
+    继续用原来的配置（app.bootstrap.lifespan.apply_nacos_config_update）。
+    """
+
+    # 整图搜索：相似度达到它的才是结果。0：不设阈值，只要库里有图整图就有结果，后面几步都用不上
+    full_score_threshold: float = 0.8
+    # 区域搜索：每个检测框的裁剪图都按它搜。0：不设阈值，只要有检测框、库里有图就有结果
+    region_score_threshold: float = 0.8
+
+    @classmethod
+    def from_config(cls, config: Mapping[str, Any]) -> AutoSearchSettings:
+        name = "AUTO_SEARCH_CONFIG"
+        section = _section(config, name)
+        defaults = cls()
+        return cls(
+            full_score_threshold=_score_threshold(
+                section, name, "full_score_threshold", defaults.full_score_threshold
+            ),
+            region_score_threshold=_score_threshold(
+                section, name, "region_score_threshold", defaults.region_score_threshold
+            ),
+        )
+
+
 # 区域搜索对一张查询图最多搜索的检测框数（AUTO_SEARCH_REGION_CONFIG.max_regions 的上限）
 AUTO_SEARCH_MAX_REGIONS = 20
 
@@ -473,7 +523,8 @@ AUTO_SEARCH_MAX_REGIONS = 20
 class AutoSearchRegionSettings:
     """区域搜索：业务搜图和整图搜索同时启动的一步（app.api.services.region_search），
     取自 AUTO_SEARCH_REGION_CONFIG：GroundingDINO 在查询图里找 caption 说的目标，
-    找到的每个框都单独作为一张查询图去搜索。
+    找到的每个框都单独作为一张查询图去搜索（按 AUTO_SEARCH_CONFIG.region_score_threshold，
+    见 AutoSearchSettings）。
 
     检测的参数（caption、两个阈值、max_regions）也是菜谱识别的：两步共用同一次检测，区域搜索
     关闭（enabled 为 false）时菜谱识别照样按这些参数检测。

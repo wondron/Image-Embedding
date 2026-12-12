@@ -2,19 +2,20 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ChefHat, Crosshair, ImageIcon, Link2, LoaderCircle, Play, Scissors, SearchCheck, Upload, UploadCloud, X, type LucideIcon } from 'lucide-react'
 import { ImageFilePicker } from '../../components/ImageFilePicker'
 import { useImageCascade } from '../../entities/image'
+import { AUTO_TOP_K_DEFAULT } from '../../entities/search-result'
 import { apiRoot } from '../../shared/api'
 import { isImeComposing, safeHttpUrl } from '../../shared/lib'
 import { EmptyState, notify } from '../../shared/ui'
 import { useSceneSelection } from '../scene-catalog'
-import { detectObjects, recognizeRecipes, segmentImage, traceAutoSearch } from './api'
+import { detectObjects, recognizeRecipes, segmentImage, traceAutoSearch, type AutoTraceParams } from './api'
 import { AutoSearchFields, BLANK_AUTO_DRAFT, readAutoDraft, type AutoDraft } from './AutoSearchFields'
 import { AutoSearchView } from './AutoSearchView'
-import type { AutoTrace } from './autoTrace'
+import { configuredThresholds, type AutoTrace, type Thresholds } from './autoTrace'
 import { BLANK_DRAFT, DetectFields, readDraft, type DetectDraft } from './DetectFields'
 import { DetectionView } from './DetectionView'
 import { RecipeView } from './RecipeView'
 import { SegmentationView } from './SegmentationView'
-import { isToolKey, type DetectionResult, type RecipeResult, type SegmentResult, type ToolKey } from './model'
+import { formatThreshold, isToolKey, type DetectionResult, type RecipeResult, type SegmentResult, type ToolKey } from './model'
 import './model-tools.css'
 
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/bmp']
@@ -39,7 +40,7 @@ const TOOLS: readonly Tool[] = [
   { key: 'gdino', label: '目标检测', icon: Crosshair, title: 'GroundingDINO：按文字在图里找目标（POST /api/tools/gdino）', endpoint: 'POST /api/tools/gdino', run: '开始检测', running: '正在检测…', failed: '目标检测失败', result: '检测结果' },
   { key: 'segment', label: '图像分割', icon: Scissors, title: '分割模型：每个像素属于哪一类（POST /api/tools/segment）', endpoint: 'POST /api/tools/segment', run: '开始分割', running: '正在分割…', failed: '图像分割失败', result: '分割结果' },
   { key: 'recipe', label: '菜谱识别', icon: ChefHat, title: '业务搜图的菜谱识别：GroundingDINO 找框，每个框交给菜谱识别模型（POST /api/tools/recipe）', endpoint: 'POST /api/tools/recipe', run: '开始识别', running: '正在识别…', failed: '菜谱识别失败', result: '识别结果' },
-  { key: 'auto', label: '业务搜图', icon: SearchCheck, title: '按业务搜图接口跑一遍，列出每一步用的参数和结果（POST /api/tools/auto-search/file、/url）', endpoint: 'POST /api/tools/auto-search', run: '开始排查', running: '正在逐步运行…', failed: '业务搜图失败', result: '每一步的参数和结果' },
+  { key: 'auto', label: '业务搜图', icon: SearchCheck, title: '按业务搜图接口跑一遍，列出每一步用的参数和结果，可以拖动整图、区域两个相似度阈值看效果（POST /api/tools/auto-search/file、/url）', endpoint: 'POST /api/tools/auto-search', run: '开始排查', running: '正在逐步运行…', failed: '业务搜图失败', result: '每一步的参数和结果' },
 ]
 
 /** ?view=tools&tool=gdino|segment|recipe|auto */
@@ -51,14 +52,26 @@ function initialTool(): ToolKey {
   return 'gdino'
 }
 
+/** 业务搜图's request parameters to start with: what 图搜图 searched with. */
+export interface AutoToolStart {
+  scene: string
+  topK: number
+}
+
 /**
  * 模型工具: calls the backend's diagnostic model tools on one image — GroundingDINO (the detector of
  * 业务搜图's region search and 菜谱识别), the segmentation model, 业务搜图's 菜谱识别 box by box, and
- * 业务搜图 itself step by step. Segmentation asks for the mask only (output_vis=false); the page draws
- * it over the image in several ways. The tools share the image; 业务搜图 also takes an image link, as its
- * interface does. `initialFile`: the image to start with (a 业务搜图 query opened here).
+ * 业务搜图 itself step by step, with its two similarity thresholds to try. Segmentation asks for the
+ * mask only (output_vis=false); the page draws it over the image in several ways. The tools share the
+ * image; 业务搜图 also takes an image link, as its interface does. A 业务搜图 query opened here from
+ * 图搜图 starts it: `initialFile` (its image) or `initialLink` (its link), and `initialAuto`.
  */
-export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: string; initialFile?: File | null }) {
+export function ModelToolsPanel({ apiBase, initialFile = null, initialLink = null, initialAuto = null }: {
+  apiBase: string
+  initialFile?: File | null
+  initialLink?: string | null
+  initialAuto?: AutoToolStart | null
+}) {
   const [tool, setTool] = useState<ToolKey>(initialTool)
   const [file, setFile] = useState<File | null>(initialFile)
   const [preview, setPreview] = useState('')
@@ -71,9 +84,11 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
   /** The recipe threshold tried on the results; null: the configured one. Kept across images. */
   const [recipeThreshold, setRecipeThreshold] = useState<number | null>(null)
   /** 业务搜图 only: the shared image, or a link the server downloads. */
-  const [source, setSource] = useState<'file' | 'link'>('file')
-  const [link, setLink] = useState('')
-  const [autoDraft, setAutoDraft] = useState<AutoDraft>(BLANK_AUTO_DRAFT)
+  const [source, setSource] = useState<'file' | 'link'>(initialLink ? 'link' : 'file')
+  const [link, setLink] = useState(initialLink ?? '')
+  const [autoDraft, setAutoDraft] = useState<AutoDraft>(() => (initialAuto
+    ? { ...BLANK_AUTO_DRAFT, scene: initialAuto.scene, topK: initialAuto.topK === AUTO_TOP_K_DEFAULT ? '' : String(initialAuto.topK) }
+    : BLANK_AUTO_DRAFT))
   const [trace, setTrace] = useState<AutoTrace | null>(null)
   const linkId = useId()
   const [busy, setBusy] = useState<ToolKey | null>(null)
@@ -150,8 +165,9 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
     forgetResults()
   }
 
-  async function run() {
-    if (!query || busy || !paramsValid) return
+  /** `nextAuto`: 业务搜图's parameters when they are not the fields' yet (a rerun from 阈值调节). */
+  async function run(nextAuto?: AutoTraceParams) {
+    if (!query || busy || !(nextAuto ? scenes.selectionValid : paramsValid)) return
     const which = tool
     const controller = new AbortController()
     request.current = controller
@@ -160,7 +176,7 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
     const options = { baseUrl: apiBase, signal: controller.signal }
     try {
       if (which === 'auto') {
-        const result = await traceAutoSearch(query, autoParams!, options)
+        const result = await traceAutoSearch(query, nextAuto ?? autoParams!, options)
         if (request.current === controller) setTrace(result)
       } else if (typeof query === 'string') {
         return // only 业务搜图 takes a link
@@ -184,7 +200,25 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
     }
   }
 
-  const view = tool === 'auto' ? (trace && <AutoSearchView key={trace.traceId} trace={trace} imageUrl={byLink ? linkImage.src ?? '' : preview} apiBase={apiBase} />)
+  /**
+   * 阈值调节's 「按这组阈值重新运行」: the thresholds go into the fields on the left (blank where they are
+   * the configured ones), and 业务搜图 runs again with them and the rest of the fields.
+   */
+  function rerun(thresholds: Thresholds) {
+    const configured = trace && configuredThresholds(trace)
+    const typed = (value: number, configuredValue: number | undefined) => (value === configuredValue ? '' : formatThreshold(value))
+    const next = { ...autoDraft, fullThreshold: typed(thresholds.full, configured?.full), regionThreshold: typed(thresholds.region, configured?.region) }
+    const params = readAutoDraft(next)
+    if (!params || !scenes.selectionValid) {
+      notify.warn('左边有的参数不对，改好再运行。', { title: '暂时不能重新运行' })
+      return
+    }
+    setAutoDraft(next)
+    void run(params)
+  }
+
+  const view = tool === 'auto' ? (trace && <AutoSearchView key={trace.traceId} trace={trace} imageUrl={byLink ? linkImage.src ?? '' : preview} apiBase={apiBase}
+    onRerun={rerun} rerunning={busy !== null} />)
     : !preview ? null
     : tool === 'gdino' ? (detection && <DetectionView result={detection} imageUrl={preview} />)
     : tool === 'recipe' ? (recipe && <RecipeView result={recipe} imageUrl={preview} threshold={recipeThreshold} onThresholdChange={setRecipeThreshold} />)
@@ -264,7 +298,7 @@ export function ModelToolsPanel({ apiBase, initialFile = null }: { apiBase: stri
             description={query
               ? `点「${current.run}」调用 ${current.endpoint}${tool === 'auto' ? (byLink ? '/url' : '/file') : ''}。`
               : tool === 'auto'
-                ? '按业务搜图接口跑一遍这张图，列出整图搜索、目标检测、区域搜索、菜谱识别和 Global 兜底各用了什么参数、得到什么，没有结果时差在哪里。'
+                ? '按业务搜图接口跑一遍这张图，列出整图搜索、目标检测、区域搜索、菜谱识别和 Global 兜底各用了什么参数、得到什么，没有结果时差在哪里；跑完可以拖动整图、区域两个相似度阈值，直接看结果怎么变。'
                 : '目标检测用 GroundingDINO 按文字在图里找框（和业务搜图的区域搜索是同一个模型），图像分割给出每个像素的类别，菜谱识别按业务搜图的做法给每个检测框识别菜名，业务搜图列出接口每一步的参数和结果。'} />}
     </section>
   </section>

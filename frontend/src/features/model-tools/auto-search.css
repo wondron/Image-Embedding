@@ -15,6 +15,23 @@
 .as-conclusion.is-good > svg { color: #16a34a; }
 .as-conclusion.is-bad { border-color: #f1c4bd; background: #fdf3f1; color: #7f1d1d; }
 .as-conclusion.is-bad > svg { color: #dc2626; }
+.as-tuned-note { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; opacity: 0.85; }
+
+/* 阈值调节: the whole image's and the boxes' thresholds tried on what the call found */
+.as-tuner { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid #d6e0f0; border-radius: 8px; background: #f6f9fe; }
+.as-tuner-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.as-tuner-head h3 { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: #223046; font-size: 14px; }
+.as-tuner-head h3 > svg { color: var(--primary); }
+.as-tuner-config { color: var(--muted); font-size: 12px; }
+.as-tuner-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.as-tuner-label { min-width: 4.5em; color: #334155; font-size: 13px; font-weight: 600; }
+.as-tuner-row .rt-threshold-slider:disabled { opacity: 0.45; cursor: not-allowed; }
+.as-tuner-off { display: inline-flex; align-items: center; gap: 6px; color: #334155; font-size: 13px; cursor: pointer; user-select: none; }
+.as-tuner-off input { margin: 0; accent-color: var(--primary); }
+.as-tuner-count { color: #475569; font-size: 12px; font-variant-numeric: tabular-nums; }
+.as-tuner > .mt-hint { margin: 0; }
+.as-tuner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.as-tuned { margin-left: 6px; padding: 0 6px; border-radius: 4px; background: #e0ebff; color: #1d4ed8; font-size: 11px; font-weight: 600; white-space: nowrap; }
 
 /* the rail: solid through the steps 业务搜图 came to, dashed to those that ran for this page only */
 .as-steps { margin: 4px 0 0; padding: 0; list-style: none; }

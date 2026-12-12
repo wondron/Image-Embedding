@@ -208,10 +208,38 @@ test('业务搜图传递兜底开关，兜底失败作为搜索提示显示', as
   await page.getByRole('checkbox', { name: '自建库没有结果时，用现网 Global 兜底' }).uncheck()
   await page.getByRole('button', { name: '开始搜索', exact: true }).click()
   await expect.poll(() => bodies.length).toBe(2)
+  // no threshold: the whole image and the regions each use the server's (AUTO_SEARCH_CONFIG)
   expect(bodies).toEqual([
-    expect.objectContaining({ image_url: 'https://fixture.test/query.png', global_fallback: true, top_k: 10 }),
-    expect.objectContaining({ image_url: 'https://fixture.test/query.png', global_fallback: false, top_k: 10 }),
+    { image_url: 'https://fixture.test/query.png', scene: 'general', global_fallback: true, top_k: 10 },
+    { image_url: 'https://fixture.test/query.png', scene: 'general', global_fallback: false, top_k: 10 },
   ])
+})
+
+test('业务搜图不传阈值：说明阈值由服务端配置，「调阈值看效果」把查询、场景和返回数量带到模型工具 · 业务搜图', async ({ page }) => {
+  await page.goto('/')
+  // 自建库 has its own threshold control; 业务搜图 says where its thresholds come from instead
+  const queryPanel = page.getByRole('region', { name: '图像搜索' })
+  await expect(queryPanel.locator('.score-threshold-control')).toHaveCount(1)
+  await page.getByRole('button', { name: '业务搜图', exact: true }).click()
+  await expect(queryPanel.locator('.score-threshold-control')).toHaveCount(0)
+  const note = queryPanel.locator('.auto-threshold-note')
+  await expect(note).toContainText('服务端配置（AUTO_SEARCH_CONFIG）：整图和区域各一个，请求里不传')
+  await page.getByRole('button', { name: '图片链接', exact: true }).click()
+  await page.getByLabel('图片地址').fill('https://fixture.test/query.png')
+  await page.getByLabel('返回数量数值').fill('6')
+  await note.getByRole('button', { name: '调阈值看效果' }).click()
+
+  await expect(page).toHaveURL(/[?&]view=tools&tool=auto$/)
+  const controls = page.getByRole('region', { name: '调用参数' })
+  await expect(controls.getByRole('button', { name: '业务搜图' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(controls.getByRole('button', { name: '图片链接' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(controls.getByRole('textbox', { name: '图片地址' })).toHaveValue('https://fixture.test/query.png')
+  await expect(controls.getByLabel('场景', { exact: true })).toHaveValue('general')
+  await expect(controls.getByLabel('top_k')).toHaveValue('6')
+  // left blank: the configured thresholds
+  await expect(controls.getByLabel('整图阈值')).toHaveValue('')
+  await expect(controls.getByLabel('区域阈值')).toHaveValue('')
+  await expect(controls.getByRole('button', { name: '开始排查' })).toBeEnabled()
 })
 
 test('业务搜图把菜谱识别的菜名显示成一张没有图片的结果卡，不能勾选和下载', async ({ page }) => {

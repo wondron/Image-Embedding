@@ -8,7 +8,7 @@
 
 检测器和菜谱识别模型都是假的：检测器给出两个框，模型按裁剪图的尺寸回答。
 
-    整图搜索完成 | … | 结果=0
+    整图搜索完成 | … | 结果=0 | 阈值=0.8
     菜谱识别完成 | 排队 … | 图像解码 … | 目标检测 … | 区域裁剪 … | 菜谱推理 … | 耗时 … | 检测框=2 | 结果=["荷塘小炒", "清蒸鲈鱼"] | 阈值=0.95 | 各框最相近=荷塘小炒 0.9700、清蒸鲈鱼 0.9600
     业务搜图(图片链接) | 接收请求 … | 图像下载 … | 整图搜索 … | 等待菜谱识别 … | 总耗时 … | 参数=…
 """
@@ -266,15 +266,11 @@ class BusinessSearchRecipeTests(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response.json(), logs.records
 
-    def by_url(self, *, omit_score_threshold=False, **fields):
-        # 既有用例显式 0.55，不和 auto 缺省 0.8 绑在一起；缺省另测。
-        if not omit_score_threshold and "score_threshold" not in fields:
-            fields["score_threshold"] = 0.55
+    # 相似度阈值不在请求里：这里没有 AUTO_SEARCH_CONFIG，整图按默认的 0.8（分开设置见 test_auto_search_regions）
+    def by_url(self, **fields):
         return self.post("/api/search/auto/url", json={"image_url": "https://x.example/a.png", **fields})
 
-    def by_file(self, data=QUERY, *, omit_score_threshold=False, **fields):
-        if not omit_score_threshold and "score_threshold" not in fields:
-            fields["score_threshold"] = 0.55
+    def by_file(self, data=QUERY, **fields):
         return self.post("/api/search/auto/file", files={"file": ("q.png", data, "image/png")}, data=fields)
 
     def timing_line(self, records):
@@ -387,7 +383,9 @@ class BusinessSearchRecipeTests(unittest.TestCase):
         self.assertEqual(left_running, 0)
         self.assertEqual(self.classifier.calls, [])  # 没有为没人要的结果推理
         self.assertEqual(self.recipe_logs(logs.records), [])
-        self.assertRegex(self.service_line(logs.records, "整图搜索完成"), r" \| 结果=1 \| 已取消=菜谱识别 \| trace_id=")
+        self.assertRegex(
+            self.service_line(logs.records, "整图搜索完成"), r" \| 结果=1 \| 阈值=0\.8 \| 已取消=菜谱识别 \| trace_id="
+        )
 
     def test_the_envelope_leaves_the_source_and_the_heating_flag_to_the_cards(self):
         self.vectors.hits = [{"id": ROW_ID, "score": 0.9}]
@@ -432,9 +430,13 @@ class BusinessSearchRecipeTests(unittest.TestCase):
         self.assertEqual(body["message"], "自建库没有达到阈值的结果，菜谱识别没有识别到菜名，Global 也没有找到结果")
 
     def test_without_a_threshold_the_dish_names_still_come_from_the_boxes(self):
-        body, _ = self.by_url(score_threshold=0)  # 库里没有图：整图也没有结果
+        """整图不设阈值只让区域搜索用不上；菜谱识别照样检测、识别。"""
+        self.runtime.config["AUTO_SEARCH_CONFIG"] = {"full_score_threshold": 0, "region_score_threshold": 0}
+        body, records = self.by_url()  # 库里没有图：整图也没有结果
         self.assertEqual(body["items"], [RECIPE_CARD])
         self.assertEqual(len(self.detector.calls), 1)
+        (whole,) = [r.getMessage() for r in records if r.name == "svc.auto_search" and r.getMessage().startswith("整图搜索完成")]
+        self.assertIn(" | 结果=0 | 阈值=0 | ", whole)
 
     # -- 日志里的耗时和结果 -----------------------------------------------------------
 

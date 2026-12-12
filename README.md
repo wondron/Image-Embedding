@@ -19,7 +19,7 @@ npm.cmd run dev
 
 「现网 Global」的两个输入接口明确命名为 `POST /api/search/global/file`（上传图片文件）和 `POST /api/search/global/url`（图片链接），前端使用这两个地址；两者共用同一套 Global 搜图逻辑。旧 `/api/predict/searchImage_file`、`/api/predict/searchImage_url` 保留为兼容别名，不在 Swagger 中展示，参数和响应保持一致。
 
-给业务方的搜图接口是 `POST /api/search/auto/file`（上传文件）和 `POST /api/search/auto/url`（JSON 图片链接）：先用整图查自建库，有结果就直接返回；同时用 GroundingDINO 在查询图里检测一次，检测框给两步用——区域搜索（`AUTO_SEARCH_REGION_CONFIG.enabled`）把每个框裁出来查自建库，菜谱识别（`RECIPE_DETECT_CONFIG.enabled`）把每个框交给菜谱识别模型，相似度高于阈值的菜名作为一条 `source=recipe` 的结果卡（菜名在 `tags` 里）排在区域结果之后；整图没有结果时用这两步的结果，都没有结果且 `global_fallback=true` 时用现网 Global 兜底。各通道返回同一种结果卡，每条结果卡的 `source`（`self` / `recipe` / `global`）说明它来自哪里，自建库结果卡的 `details.outputs_heating` 说明它是否带加热信息；没有结果时 `items` 为空，原因见 `fallback.status`。参数、响应和错误见 [数据契约 §6.6](docs/image-search-pg-v01-data-contract.md)。
+给业务方的搜图接口是 `POST /api/search/auto/file`（上传文件）和 `POST /api/search/auto/url`（JSON 图片链接）：先用整图查自建库，有结果就直接返回；同时用 GroundingDINO 在查询图里检测一次，检测框给两步用——区域搜索（`AUTO_SEARCH_REGION_CONFIG.enabled`）把每个框裁出来查自建库，菜谱识别（`RECIPE_DETECT_CONFIG.enabled`）把每个框交给菜谱识别模型，相似度高于阈值的菜名作为一条 `source=recipe` 的结果卡（菜名在 `tags` 里）排在区域结果之后；整图没有结果时用这两步的结果，都没有结果且 `global_fallback=true` 时用现网 Global 兜底。各通道返回同一种结果卡，每条结果卡的 `source`（`self` / `recipe` / `global`）说明它来自哪里，自建库结果卡的 `details.outputs_heating` 说明它是否带加热信息，`details.match` 说明是整图（`full`）还是区域（`region`）搜到的；没有结果时 `items` 为空，原因见 `fallback.status`。相似度阈值不在请求里：整图搜索和区域搜索各用 `AUTO_SEARCH_CONFIG` 里的一个（缺省都是 0.8，见下面的配置表）。参数、响应和错误见 [数据契约 §6.6](docs/image-search-pg-v01-data-contract.md)。
 
 多图搜索接口是 `POST /api/search/batch/files`（multipart，字段名 `files` 重复 1–30 次）和 `POST /api/search/batch/urls`（JSON `image_urls`）：一次请求多张查询图，逐张查自建库，整批共用 `scene`、`top_k`、`score_threshold`；`results[]` 每张图一项，某张图读不出或无法解码只影响它自己。不调用 Global。见 [数据契约 §6.7](docs/image-search-pg-v01-data-contract.md#batch-search)。
 
@@ -114,8 +114,9 @@ python scripts/bulk_index.py run --root D:/dataset/菜谱 --map D:/dataset/categ
 | `IMAGE_DOWNLOAD_CONFIG.trusted_networks` | 远程图片下载只允许公网地址；这里列出的网段也放行。生产留空，本机代理为 fake-IP 模式时填 `198.18.0.0/15`、`2001:2::/48` |
 | `RECONCILE_CONFIG` | API 进程里的后台对账：`enabled`（默认 true）、`interval_seconds`（默认 300，至少 10）、`initial_delay_seconds`（默认 30）、`max_payloads`（每轮最多补推的向量 payload，默认 2000）、`max_deletions`（每轮最多清理的删除队列条数，默认 200）、`max_verifications`（每轮对照向量库核对的写入记录条数，默认 2000，0 关闭）、`max_embeddings`（每轮为当前模型版本补上的缺向量图片数，默认 100，0 关闭）。每轮把数据库里比向量库新的过滤信息补推到 Qdrant，核对一段写入记录（向量库里点已不在的作废），为没有向量的图片生成向量，再清理已删除图片留下的向量和文件；多个进程同时开着时只有一个在跑。关掉后可以用 `python -m app.workers.reconcile` 定时执行（没有编码器，只核对不补向量） |
 | `RECIPE_DETECT_CONFIG` | 业务搜图（`/api/search/auto/*`）里的菜谱识别，用本服务加载的菜谱识别模型（`config/model/recipe/`），不再调用外部接口：和区域搜索共用同一次 GroundingDINO 检测（参数在 `AUTO_SEARCH_REGION_CONFIG`），每个检测框裁出来识别。`enabled`（默认 false，没有这一节也不识别、不加载模型）、`threshold`（置信度阈值，默认 0.95：和底库菜品的余弦相似度高于它才算识别出来，每个框最多一个菜名）、`model_path`、`labels_path`（开启时必填）、`use_gpu`（默认 false）。`enabled`、`threshold` 每次请求都读；模型的几项在 Nacos 修改后先加载新模型再替换 |
+| `AUTO_SEARCH_CONFIG` | 业务搜图（`/api/search/auto/*`）的两个相似度阈值，请求里不传：`full_score_threshold`（整图搜索，默认 0.8）、`region_score_threshold`（区域搜索，每个检测框的裁剪图，默认 0.8）。取值 `0`（不设阈值）或 0.30–1；整图为 `0` 时整图总有结果，不做检测、区域搜索和菜谱识别。每次请求都读，Nacos 改了下一次请求起生效；写错时业务搜图返回 503（`NOT_READY`），Nacos 的这次更新整体不生效。调阈值用「模型工具 · 业务搜图」 |
 
-这些连接参数只在启动时读取，Nacos 里修改后需要重启服务（`RECIPE_DETECT_CONFIG` 除外）；predict 的模型配置仍支持热更新。
+这些连接参数只在启动时读取，Nacos 里修改后需要重启服务（`RECIPE_DETECT_CONFIG`、`AUTO_SEARCH_CONFIG` 除外）；predict 的模型配置仍支持热更新。
 
 GroundingDINO 在启动时按 `GROUNDINGDINO_CONFIG` 加载，`model_path` 指向 ONNX，`tokenizer_path` 指向包含 `tokenizer.json` 的目录，`use_gpu` 控制是否请求 CUDA。缺少或为空的配置段会跳过加载；已有配置段默认启用，也可设 `enabled: false` 关闭。预热使用 `Settings.warmup.enabled` 和 `groundingdino_runs`（默认 3 次）。实例保存在 `ApplicationState.detector`，业务入口可通过 `runtime.require_detector()` 获取；加载或预热失败记录在 `detector_error`，原有 embedding 服务继续运行。Nacos 更新时，检测配置及 `TOTAL_CONFIG.device_id` 未变则复用实例，变化时先加载、预热成功再替换，失败保留旧配置和旧实例。当前只接入模型生命周期，检索仍按整图提取特征。
 
@@ -125,7 +126,7 @@ GroundingDINO 在启动时按 `GROUNDINGDINO_CONFIG` 加载，`model_path` 指�
 
 菜谱识别工具（`POST /api/tools/recipe`，前端「模型工具 · 菜谱识别」）把业务搜图的菜谱识别一步步摊开：和业务搜图用同一个 GroundingDINO 实例、同样的检测参数（`AUTO_SEARCH_REGION_CONFIG`，请求可以换 `text_range`、两个阈值和 `max_regions`）和同样的取框、裁剪，返回每个框的裁剪图在底库里最相近的几道菜（`top_k`，默认 5）和相似度、按 `RECIPE_DETECT_CONFIG.threshold`（请求可以换 `threshold`）哪些框过了阈值、业务搜图会给出的菜名，另附整张图的识别结果作对比（业务搜图只识别检测框）。前端拿到相似度后在浏览器里拖动阈值重新判断，不用重新调用；调好后改 `RECIPE_DETECT_CONFIG.threshold`。菜谱识别模型或 GroundingDINO 没有加载、`AUTO_SEARCH_REGION_CONFIG` 用不了时返回 503。业务搜图结果里，区域搜索的结果卡标「自建 · 区域」，详情里在查询图上画出搜到它的那个框；菜谱识别的结果卡能把查询图带到这个工具。
 
-业务搜图排查（`POST /api/tools/auto-search/file`、`/api/tools/auto-search/url`，前端「模型工具 · 业务搜图」，`?view=tools&tool=auto`）按业务搜图接口跑一遍一张图（上传或图片链接），把每一步用的参数和结果都列出来，用来找「为什么是这些结果、为什么没有结果」：整图搜索（场景、阈值、模型版本，以及场景里最相近的 `top_k` 张图，没过阈值的也在，写明差多少）、目标检测（全部检测框，没用上的写明原因）、区域搜索（每个框最相近的图各去了哪里）、菜谱识别（每个框最相近的几道菜和阈值）、Global 兜底，最后是业务搜图会返回的响应。跑的就是业务搜图的代码，所以响应和业务搜图接口一样；不同的是整图有结果时后面几步也跑完，页面上标「业务搜图不走这一步」。可以只为这一次换检测参数（`caption`、两个阈值、`max_regions`）和菜谱阈值，不动配置，试好了再改 Nacos。Global 是付费服务，默认不开，勾选后也只在都没有结果时才调用。没有数据库迁移，部署新后端后即可用。请求和响应见[数据契约 §6.6.9](docs/image-search-pg-v01-data-contract.md)。
+业务搜图排查（`POST /api/tools/auto-search/file`、`/api/tools/auto-search/url`，前端「模型工具 · 业务搜图」，`?view=tools&tool=auto`）按业务搜图接口跑一遍一张图（上传或图片链接），把每一步用的参数和结果都列出来，用来找「为什么是这些结果、为什么没有结果」：整图搜索（场景、阈值、模型版本，以及场景里最相近的 `top_k` 张图，没过阈值的也在，写明差多少）、目标检测（全部检测框，没用上的写明原因）、区域搜索（每个框最相近的图各去了哪里）、菜谱识别（每个框最相近的几道菜和阈值）、Global 兜底，最后是业务搜图会返回的响应。跑的就是业务搜图的代码，所以响应和业务搜图接口一样；不同的是整图有结果时后面几步也跑完，页面上标「业务搜图不走这一步」。可以只为这一次换整图、区域两个相似度阈值（`full_score_threshold`、`region_score_threshold`）、检测参数（`caption`、两个检测阈值、`max_regions`）和菜谱阈值，不动配置，试好了再改 Nacos。跑完后可以拖动整图、区域两个相似度阈值，页面按这次搜到的候选在浏览器里重算每一步和返回的结果，不用重新调用；算不出来时（这次整图不设阈值、后面几步没跑，或需要 Global 兜底而这次没调）按这组阈值重新运行。「图搜图」选业务搜图时，「调阈值看效果」带着查询图、场景和 `top_k` 打开这里。Global 是付费服务，默认不开，勾选后也只在都没有结果时才调用。没有数据库迁移，部署新后端后即可用。请求和响应见[数据契约 §6.6.9](docs/image-search-pg-v01-data-contract.md)。
 
 ### 换 embedding 模型
 

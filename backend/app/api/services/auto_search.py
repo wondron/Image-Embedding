@@ -1,10 +1,11 @@
 """业务搜图（POST /api/search/auto/file、/api/search/auto/url）：先用整图查自建库，
 整图没有结果时用从图里找到的区域和识别出的菜名，Global 搜图作为可选兜底；最后给出一个结果。
 
-    查询图 -> 整图搜索（scene、top_k、score_threshold）                                ┐
+    查询图 -> 整图搜索（scene、top_k，整图阈值）                                        ┐
            -> 目标检测：GroundingDINO 的检测框（AUTO_SEARCH_REGION_CONFIG 的参数），     │
               区域搜索或菜谱识别要用时才做，两步共用这一次检测                              │ 同时启动
                 -> 区域搜索（AUTO_SEARCH_REGION_CONFIG.enabled）：逐个框搜索后合并        │
+                   （scene、top_k，区域阈值）                                            │
                 -> 菜谱识别（RECIPE_DETECT_CONFIG.enabled）：逐个框识别菜名              ┘
         整图有结果                   -> 返回它们的结果卡，立即返回：另外几步被丢弃
         整图没有结果                 -> 等区域搜索和菜谱识别结束，然后
@@ -15,9 +16,14 @@
                 有结果               -> 返回它们的结果卡（fallback.status=hit）
                 没有，或者失败了     -> 没有结果卡（fallback.status 说明是哪种）
 
-区域搜索（app.api.services.region_search）用请求的 scene、top_k 和 score_threshold
-搜索每个检测框，从所有框的结果里取最好的 top_k 条。score_threshold=0 时，只要库里有图，
-整图就一定有结果，所以不启动区域搜索。
+相似度阈值不在请求里：整图搜索（全局）和区域搜索（局部）各用配置里自己的那个，
+AUTO_SEARCH_CONFIG 的 full_score_threshold 和 region_score_threshold
+（app.core.config.settings.AutoSearchSettings），每次请求都读，Nacos 里改了不用重启。这一节写错时
+请求失败（NOT_READY，说明是哪一项），和检索服务未就绪一样。
+
+区域搜索（app.api.services.region_search）用请求的 scene、top_k 和区域阈值搜索每个检测框，
+从所有框的结果里取最好的 top_k 条。整图阈值为 0（不设阈值）时，只要库里有图，整图就一定有结果，
+所以不启动区域搜索。
 
 菜谱识别（app.api.services.recipe_detect）把每个检测框的裁剪图交给菜谱识别模型
 （ApplicationState.recipe_classifier），相似度高于 RECIPE_DETECT_CONFIG.threshold 的菜名
@@ -27,8 +33,10 @@
 每个通道返回的都是同一种结果卡（app.schemas.search_hit），所以不管来自哪个通道，
 items[] 的形状都一样。和通道有关的信息写在结果卡上，不在外层：结果卡的第一个字段
 source（self / recipe / global），以及自建库结果卡的 details 里说明是否带加热信息
-（outputs_heating，按场景）。区域搜索的结果也是自建库结果卡，details.region 标明是
-哪个检测框找到的。菜谱识别给出一张结果卡：菜名作为 tags，其余字段为空。
+（outputs_heating，按场景）和它是哪一次搜索找到的（match：full 整图搜索，region 区域搜索）。
+区域搜索的结果也是自建库结果卡，details.region 另标明是哪个检测框找到的。details 的其余字段
+是库图自己的（scenes 是它所属的场景），整图和区域搜到同一张图时一模一样，所以要靠 match 区分。
+菜谱识别给出一张结果卡：菜名作为 tags，其余字段为空。
 
 整图搜索失败（场景不存在、图片无法解码、检索服务未就绪）会让请求失败，和
 POST /api/search 一样。目标检测、区域搜索、菜谱识别和兜底失败不会让请求失败。区域搜索或
@@ -44,16 +52,17 @@ fallback.status=failed 带上原因，调用方能区分"没找到"和"兜底没
 参数；最后一行从请求到达到返回结果的各步骤，相加约等于总耗时：
 
     业务搜图(图片链接)开始 | 参数=image_url=…, top_k=10, global_fallback=True
-    整图搜索完成 | embedding推理 0.045s | vector搜索 0.012s | 后处理 0.003s | 耗时 0.061s | 结果=0
-    区域搜索完成 | 排队 0.000s | 图像解码 0.005s | 目标检测 0.440s | 区域裁剪 0.003s | 区域检索 0.073s | 耗时 0.521s | 检测框=2 | 结果=3 | 区域检索明细（各框累计）=embedding推理 0.061s, vector搜索 0.010s, 后处理 0.002s
+    整图搜索完成 | embedding推理 0.045s | vector搜索 0.012s | 后处理 0.003s | 耗时 0.061s | 结果=0 | 阈值=0.8
+    区域搜索完成 | 排队 0.000s | 图像解码 0.005s | 目标检测 0.440s | 区域裁剪 0.003s | 区域检索 0.073s | 耗时 0.521s | 检测框=2 | 结果=3 | 阈值=0.8 | 区域检索明细（各框累计）=embedding推理 0.061s, vector搜索 0.010s, 后处理 0.002s
     菜谱识别完成 | 排队 0.000s | 图像解码 0.005s | 目标检测 0.440s | 区域裁剪 0.003s | 菜谱推理 0.031s | 耗时 0.479s | 检测框=2 | 结果=["荷塘小炒"] | 阈值=0.95 | 各框最相近=荷塘小炒 0.9712、清蒸鲈鱼 0.9031
     业务搜图(图片链接) | 接收请求 0.001s | 图像下载 0.120s | 整图搜索 0.061s | 等待区域搜索 0.460s | 等待菜谱识别 0.000s | 总耗时 0.642s | 参数=…
 
-「等待…」是整图搜索结束之后还要等它的时间。整图有结果时只有整图那一行和请求的头尾两行：
-还在进行的步骤被取消，整图那一行用「已取消=」列出它们。
+「阈值=」是这一步实际用的阈值（请求里没有它，按当时的配置；0 为不设阈值）。「等待…」是整图搜索结束
+之后还要等它的时间。整图有结果时只有整图那一行和请求的头尾两行：还在进行的步骤被取消，整图那一行用
+「已取消=」列出它们。
 
 模型工具 · 业务搜图（app.api.services.auto_search_trace）跑的就是 run_auto_search：多传一个
-AutoSearchTrace，把每一步的参数和结果记下来。
+AutoSearchTrace，把每一步的参数和结果记下来；两个阈值和检测参数可以只为那一次换，用来调阈值看效果。
 """
 
 from __future__ import annotations
@@ -75,13 +84,9 @@ from app.api.services.recipe_detect import RecipeOutcome, run_recipe_detect
 from app.api.services.region_search import Detection, RegionOutcome, detect_regions, run_region_search
 from app.bootstrap.state import ApplicationState
 from app.core import errors as err
-from app.core.config.settings import AutoSearchRegionSettings, RecipeDetectSettings
+from app.core.config.settings import AutoSearchRegionSettings, AutoSearchSettings, RecipeDetectSettings
 from app.core.observability.log_helper import show_text
 from app.core.rules.text_fields import tags_text
-from app.services.retrieval.score_threshold import (
-    DEFAULT_AUTO_SCORE_THRESHOLD,
-    resolve_score_threshold,
-)
 from app.utils.timer import timer_tool
 
 logger = logging.getLogger("svc.auto_search")
@@ -93,6 +98,10 @@ WHOLE_STEP = "整图搜索"
 REGION_STEP = "区域搜索"
 RECIPE_STEP = "菜谱识别"
 GLOBAL_STEP = "Global兜底"
+
+# 自建库结果卡的 details.match：这条结果是哪一次搜索找到的
+FULL_MATCH = "full"  # 整图搜索（全局）：整张查询图
+REGION_MATCH = "region"  # 区域搜索（局部）：查询图里的一个检测框，details.region 是那个框
 
 # items 为空的原因，按 fallback.status
 _MESSAGES = {
@@ -114,7 +123,7 @@ class AutoSearchTrace:
 
     跑的是同一份代码，返回的响应也一样，只有这几点不同：
         整图有结果时不取消另外几步，等它们跑完（结果照样不进响应）；
-        配置取 config 而不是 runtime.config，这样可以只为这一次换检测参数和菜谱阈值；
+        配置取 config 而不是 runtime.config，这样可以只为这一次换两个相似度阈值、检测参数和菜谱阈值；
         整图和每个框的搜索另附场景里最相近的几张图（search_uc.execute 的 explain），菜谱识别另列每个框
         最相近的 recipe_top_k 道菜。
     """
@@ -122,6 +131,7 @@ class AutoSearchTrace:
     config: Mapping[str, Any]
     recipe_top_k: int
     # 以下由 run_auto_search 填，没有走到的保持原样
+    thresholds: AutoSearchSettings | None = None  # 这一次用的整图阈值和区域阈值
     detect_settings: AutoSearchRegionSettings | None = None
     recipe_settings: RecipeDetectSettings | None = None
     skipped: dict[str, str] = field(default_factory=dict)  # 没有开始的步骤（REGION_STEP / RECIPE_STEP）和原因
@@ -186,6 +196,16 @@ def _misconfigured(step: str, section: str, exc: ValueError, skipped: dict[str, 
     _log(logging.WARNING, f"{step}已跳过：{skipped[step]}", trace_id)
 
 
+def _thresholds(config: Mapping[str, Any]) -> AutoSearchSettings:
+    """config 的 AUTO_SEARCH_CONFIG：整图搜索和区域搜索各自的相似度阈值。这一节用不了时请求失败
+    （NOT_READY，说明是哪一项）：阈值决定返回哪些结果，不能悄悄换一个值继续。
+    """
+    try:
+        return AutoSearchSettings.from_config(config)
+    except ValueError as exc:
+        raise err.not_ready(f"AUTO_SEARCH_CONFIG 配置有误：{exc}") from exc
+
+
 def _recipe_settings(config: Mapping[str, Any], skipped: dict[str, str], trace_id: str) -> RecipeDetectSettings | None:
     """config 的 RECIPE_DETECT_CONFIG；这一步关闭或配置段用不了时为 None，原因记在 skipped 里。"""
     name = "RECIPE_DETECT_CONFIG"
@@ -204,12 +224,12 @@ def _detect_settings(
     config: Mapping[str, Any], skipped: dict[str, str], *, regions: bool, recipe: bool, trace_id: str
 ) -> AutoSearchRegionSettings | None:
     """config 的 AUTO_SEARCH_REGION_CONFIG：区域搜索的开关，以及检测的参数（菜谱识别用同一次检测，
-    也用这些参数）。regions：这次可以做区域搜索（有阈值：没有阈值时，只要能找到，整图就一定有
+    也用这些参数）。regions：这次可以做区域搜索（整图有阈值：不设阈值时，只要能找到，整图就一定有
     结果）；recipe：要做菜谱识别。两步都不做，或者配置段用不了时为 None；用不了时为会用到它的
     每一步记一条警告。不做的那一步的原因记在 skipped 里。
     """
     if not regions:
-        skipped[REGION_STEP] = "score_threshold=0，只要库里有图，整图就一定有结果"
+        skipped[REGION_STEP] = "整图不设阈值（full_score_threshold 为 0），只要库里有图，整图就一定有结果"
     if not (regions or recipe):
         return None
     name = "AUTO_SEARCH_REGION_CONFIG"
@@ -231,8 +251,8 @@ def _detect_settings(
     return settings
 
 
-def _log_regions(outcome: RegionOutcome, timer: timer_tool, trace_id: str) -> None:
-    """区域搜索那一行，在用到它的答案时记录。"""
+def _log_regions(outcome: RegionOutcome, timer: timer_tool, threshold: float, trace_id: str) -> None:
+    """区域搜索那一行，在用到它的答案时记录。threshold：每个框搜索用的相似度阈值（0 为不设）。"""
     if outcome.skipped is not None:
         _log(logging.INFO, f"{REGION_STEP}已跳过：{outcome.skipped}", trace_id)
         return
@@ -246,7 +266,8 @@ def _log_regions(outcome: RegionOutcome, timer: timer_tool, trace_id: str) -> No
     failed = (f"失败={outcome.failed}",) if outcome.failed else ()
     _log_timing(
         logging.WARNING if outcome.failed else logging.INFO,
-        f"{REGION_STEP}完成", timer, f"检测框={outcome.regions}", f"结果={len(outcome.hits)}", *failed, *detail,
+        f"{REGION_STEP}完成", timer, f"检测框={outcome.regions}", f"结果={len(outcome.hits)}", f"阈值={threshold:g}",
+        *failed, *detail,
         trace_id=trace_id,
     )
 
@@ -301,12 +322,14 @@ def _abandon(*steps: tuple[str | None, asyncio.Task[Any] | None]) -> list[str]:
     return cancelled
 
 
-def _self_cards(hits: list[dict[str, Any]], heating: bool) -> list[dict[str, Any]]:
-    """把自建库的结果（整图的或区域的）转成这次响应的结果卡：每张卡的 details 说明是否带
-    加热信息（场景的 outputs_heating，每条结果都一样）。
+def _self_cards(hits: list[dict[str, Any]], heating: bool, match: str) -> list[dict[str, Any]]:
+    """把自建库的结果（整图的或区域的）转成这次响应的结果卡：每张卡的 details 说明它是哪一次搜索
+    找到的（match：FULL_MATCH / REGION_MATCH）和是否带加热信息（场景的 outputs_heating，每条结果
+    都一样）。同一张库图不管被哪一次搜到，details 的其余字段（scenes 是它在库里所属的场景）都一样，
+    所以调用方要靠 match 区分。
     """
     return [
-        {"source": "self", **hit, "details": {**hit["details"], "outputs_heating": bool(heating)}}
+        {"source": "self", **hit, "details": {**hit["details"], "match": match, "outputs_heating": bool(heating)}}
         for hit in hits
     ]
 
@@ -351,7 +374,6 @@ async def run_auto_search(
     image_bytes: bytes,
     scene: str | None,
     top_k: int,
-    score_threshold: float | None,
     global_fallback: bool,
     machine_info: str | None,
     trace_id: str,
@@ -361,6 +383,7 @@ async def run_auto_search(
 ) -> dict[str, Any]:
     """image_bytes：查询图（上传的或下载好的），各通道共用。
 
+    相似度阈值不是参数：整图搜索和区域搜索各用 AUTO_SEARCH_CONFIG 里自己的那个（见模块说明）。
     timer：路由的计时器，这里在上面记录请求的几步：整图搜索；整图没有结果时，等待区域搜索 /
     等待菜谱识别（整图搜索结束后还要等它的时间）和 Global兜底。各步骤自己的阶段写在它们
     各自的那一行里（见模块说明）；路由负责写出请求的耗时行。
@@ -368,16 +391,17 @@ async def run_auto_search(
     """
     timer = timer or timer_tool()
     stack = require_retrieval(runtime)
-    score_threshold = resolve_score_threshold(
-        score_threshold, default=DEFAULT_AUTO_SCORE_THRESHOLD
-    )
     config = runtime.config if trace is None else trace.config
+    thresholds = _thresholds(config)
+    if trace is not None:
+        trace.thresholds = thresholds
+    whole_has_threshold = thresholds.full_score_threshold != 0
     skipped: dict[str, str] = {} if trace is None else trace.skipped
     recipe_settings = _recipe_settings(config, skipped, trace_id)
     detect_settings = _detect_settings(
-        config, skipped, regions=score_threshold != 0, recipe=recipe_settings is not None, trace_id=trace_id
+        config, skipped, regions=whole_has_threshold, recipe=recipe_settings is not None, trace_id=trace_id
     )
-    searching_regions = detect_settings is not None and detect_settings.enabled and score_threshold != 0
+    searching_regions = detect_settings is not None and detect_settings.enabled and whole_has_threshold
     # 菜谱识别：开着、检测参数能用时才做；模型没有就绪时这一步的答案就是「已跳过」
     classifier = None
     recipe: RecipeOutcome | None = None
@@ -396,7 +420,8 @@ async def run_auto_search(
     if searching_regions:
         regions = asyncio.create_task(_run_timed(
             region_timer, run_region_search, stack, detection,
-            scene=scene, top_k=top_k, score_threshold=score_threshold, trace_id=trace_id, explain=trace is not None,
+            scene=scene, top_k=top_k, score_threshold=thresholds.region_score_threshold, trace_id=trace_id,
+            explain=trace is not None,
         ))
     if classifier is not None:
         recognition = asyncio.create_task(_run_timed(
@@ -414,7 +439,7 @@ async def run_auto_search(
                     image_bytes=image_bytes,
                     scene=scene,
                     top_k=top_k,
-                    score_threshold=score_threshold,
+                    score_threshold=thresholds.full_score_threshold,
                     trace_id=trace_id,
                     timer=whole,
                 )
@@ -426,6 +451,7 @@ async def run_auto_search(
         cancelled = _abandon(*steps) if answered else []
         _log_timing(
             logging.INFO, f"{WHOLE_STEP}完成", whole, f"结果={len(local['items'])}",
+            f"阈值={thresholds.full_score_threshold:g}",
             *((f"已取消={'、'.join(cancelled)}",) if cancelled else ()),
             trace_id=trace_id,
         )
@@ -433,7 +459,7 @@ async def run_auto_search(
         if not answered and regions is not None:
             with timer.step(f"等待{REGION_STEP}"):
                 found = await regions
-            _log_regions(found, region_timer, trace_id)
+            _log_regions(found, region_timer, thresholds.region_score_threshold, trace_id)
         if not answered and recognition is not None:
             with timer.step(f"等待{RECIPE_STEP}"):
                 recipe = await recognition
@@ -453,10 +479,10 @@ async def run_auto_search(
     body: dict[str, Any] = {"ok": True, "trace_id": trace_id, "scene": local["scene"]}
     heating = bool(local.get("outputs_heating"))
     if local["items"]:
-        body.update(items=_self_cards(local["items"], heating), fallback={"status": "not_needed"})
+        body.update(items=_self_cards(local["items"], heating, FULL_MATCH), fallback={"status": "not_needed"})
         return body
 
-    cards = _self_cards(found.hits if found is not None else [], heating)
+    cards = _self_cards(found.hits if found is not None else [], heating, REGION_MATCH)
     if recipe is not None and recipe.names:
         cards.append(_recipe_card(recipe.names))
     if cards:  # 区域结果、菜名，或者两者都有

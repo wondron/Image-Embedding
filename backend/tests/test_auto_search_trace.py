@@ -5,6 +5,9 @@
 是不是真的：最相近的图各去了哪里、检测框为什么没用上、整图有结果时后面几步跑完但不进 answer、换的参数只管
 这一次、失败和没做的原因、不会多调付费的 Global。
 
+相似度阈值不在业务搜图的请求里：整图搜索和区域搜索各用 AUTO_SEARCH_CONFIG 里自己的那个，这里的配置把两个
+都设成 0.55；排查接口可以只为这一次换其中任何一个（full_score_threshold、region_score_threshold）。
+
 不需要模型或 GPU：GdinoDetect 是真的（caption、NMS），只有推理换成固定结果；编码器按像素尺寸区分整图和
 裁剪图，向量库按向量回答并像 Qdrant 那样按阈值过滤；菜谱识别模型按裁剪图的尺寸回答。
 """
@@ -55,6 +58,7 @@ DETECTED = {
 
 SECRET = "pg-s3cret"
 CONFIG = {
+    "AUTO_SEARCH_CONFIG": {"full_score_threshold": 0.55, "region_score_threshold": 0.55},
     "AUTO_SEARCH_REGION_CONFIG": {
         "enabled": True, "caption": "food . dish", "box_threshold": 0.4, "text_threshold": 0.3, "max_regions": 2,
     },
@@ -210,20 +214,32 @@ class AutoSearchTraceTests(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response.json()
 
-    def trace(self, *, data=QUERY, status=200, omit_score_threshold=False, **fields):
-        # 既有用例显式 0.55，不和 auto 缺省 0.8 绑在一起；缺省另测。
-        if not omit_score_threshold and "score_threshold" not in fields:
-            fields["score_threshold"] = "0.55"
+    def trace(self, *, data=QUERY, status=200, **fields):
         return self.post("/api/tools/auto-search/file", status=status, data=fields,
                          files={"file": ("dish.png", data, "image/png")})
 
-    def business(self, *, omit_score_threshold=False, **fields):
-        if not omit_score_threshold and "score_threshold" not in fields:
-            fields["score_threshold"] = "0.55"
-        return self.post("/api/search/auto/file", data=fields, files={"file": ("dish.png", QUERY, "image/png")})
+    def business(self, *, status=200, **fields):
+        return self.post("/api/search/auto/file", status=status, data=fields, files={"file": ("dish.png", QUERY, "image/png")})
 
     def statuses(self, candidates):
         return [(candidate["id"], candidate["status"]) for candidate in candidates]
+
+    def configure(self, section, **values):
+        """改配置里的一节（像 Nacos 重读那样，下一次请求起生效）。"""
+        self.runtime.config[section] = {**self.runtime.config.get(section, {}), **values}
+
+    def thresholds(self, body):
+        """响应里这一次用的（整图阈值, 区域阈值），以及配置里的。"""
+        search = body["search"]
+        return (
+            (search["full_score_threshold"], search["region_score_threshold"]),
+            (search["configured_full_score_threshold"], search["configured_region_score_threshold"]),
+        )
+
+    def searched_with(self):
+        """向量库收到的阈值，按次数：带阈值的那几次（整图 + 每个框），以及 explain 不设阈值的那几次。"""
+        given = self.vectors.thresholds
+        return sorted(value for value in given if value is not None), given.count(None)
 
     # -- answer 就是业务搜图的响应 --------------------------------------------------------
 
@@ -246,7 +262,10 @@ class AutoSearchTraceTests(unittest.TestCase):
             ("都没有，没开兜底", nothing, {}, []),
             ("都没有，Global 有结果", nothing, {"global_fallback": "true", "top_k": "3"}, ["global"]),
             ("都没有，Global 失败", failing_global, {"global_fallback": "true"}, []),
-            ("不设阈值", lambda: None, {"score_threshold": "0"}, ["self", "self"]),
+            ("整图不设阈值", lambda: self.configure("AUTO_SEARCH_CONFIG", full_score_threshold=0), {}, ["self", "self"]),
+            ("区域阈值更严", lambda: self.configure("AUTO_SEARCH_CONFIG", region_score_threshold=0.75), {}, ["self", "recipe"]),
+            ("区域不设阈值", lambda: self.configure("AUTO_SEARCH_CONFIG", region_score_threshold=0), {},
+             ["self", "self", "self", "self", "recipe"]),
         )
         for name, arrange, fields, sources in cases:
             with self.subTest(name):
@@ -264,12 +283,15 @@ class AutoSearchTraceTests(unittest.TestCase):
         body = self.trace(trace_id="t-2")
         self.assertEqual(body["image"], {"source": "file", "name": "dish.png", "bytes": len(QUERY), "width": 200, "height": 100})
         self.assertEqual(body["request"], {
-            "scene": None, "top_k": 10, "score_threshold": 0.55, "global_fallback": False,
+            "scene": None, "top_k": 10, "global_fallback": False,
+            "full_score_threshold": None, "region_score_threshold": None,
             "caption": None, "box_threshold": None, "text_threshold": None, "max_regions": None, "recipe_threshold": None,
         })
-        # 没传的场景：写的是实际生效的；既有用例显式 0.55，缺省 0.8 另测
+        # 没传的场景：写的是实际生效的。两个相似度阈值：这一次用的，和配置里的（这一次没有换，所以一样）
         self.assertEqual(body["search"], {
-            "scene": "general", "scene_name": "通用", "top_k": 10, "score_threshold": 0.55,
+            "scene": "general", "scene_name": "通用", "top_k": 10,
+            "full_score_threshold": 0.55, "region_score_threshold": 0.55,
+            "configured_full_score_threshold": 0.55, "configured_region_score_threshold": 0.55,
             "model": "cls:v2", "collection": "images_v2", "dim": 4, "distance": "cosine",
             "encoder": {"model_path": "emb/multitask_cls.onnx", "input_size": [224, 224], "interpolation": "cubic",
                         "output_name": "cls_emb"},
@@ -353,7 +375,7 @@ class AutoSearchTraceTests(unittest.TestCase):
         """带阈值的那次查询照旧；列出最相近的图是另外不设阈值的一次，编码器不多跑。"""
         self.trace()
         self.assertEqual(sorted(self.embedding.sizes), sorted([WHOLE, LEFT_CROP, RIGHT_CROP]))
-        self.assertEqual((self.vectors.thresholds.count(0.55), self.vectors.thresholds.count(None)), (3, 3))
+        self.assertEqual(self.searched_with(), ([0.55] * 3, 3))
 
     # -- 只为这一次换参数 -----------------------------------------------------------------
 
@@ -388,7 +410,10 @@ class AutoSearchTraceTests(unittest.TestCase):
         cases = (
             # 安排、请求、区域搜索 / 菜谱识别 / 目标检测没做的原因（None：做了）
             (config(region_config, enabled=False), {}, "没有开启（AUTO_SEARCH_REGION_CONFIG.enabled 为 false）", None, None),
-            (lambda: None, {"score_threshold": "0"}, "score_threshold=0", None, None),
+            # 整图不设阈值（配置里的，或者只为这一次换的）：区域搜索用不上；区域不设阈值不影响任何一步
+            (config("AUTO_SEARCH_CONFIG", full_score_threshold=0), {}, "整图不设阈值（full_score_threshold 为 0）", None, None),
+            (lambda: None, {"full_score_threshold": "0"}, "整图不设阈值（full_score_threshold 为 0）", None, None),
+            (lambda: None, {"region_score_threshold": "0"}, None, None, None),
             (config(recipe_config, enabled=False), {}, None, "没有开启（RECIPE_DETECT_CONFIG.enabled 为 false）", None),
             (config(recipe_config, threshold=2), {}, None, "RECIPE_DETECT_CONFIG.threshold must be between 0 and 1", None),
             (config(region_config, box_threshold=2), {}, *["AUTO_SEARCH_REGION_CONFIG.box_threshold must be between"] * 2, "不用检测"),
@@ -429,7 +454,6 @@ class AutoSearchTraceTests(unittest.TestCase):
     def test_a_request_the_business_search_refuses_is_refused_the_same_way(self):
         for fields, status, code in (
             ({"scene": "missing"}, 422, "SEARCH_UNKNOWN_SCENE"),
-            ({"score_threshold": "0.1"}, 422, "SEARCH_BAD_SCORE_THRESHOLD"),
             ({"data": b"not an image"}, 422, "SEARCH_BAD_IMAGE"),
             ({"data": b""}, 400, "EMPTY_FILE"),
             ({"top_k": "21"}, 422, "VALIDATION_ERROR"),
@@ -463,11 +487,13 @@ class AutoSearchTraceTests(unittest.TestCase):
 
     def test_an_image_link_is_downloaded_by_the_server_and_takes_the_same_parameters(self):
         link = "https://x.example/dish.png"
-        fields = {"scene": "oven", "top_k": 5, "score_threshold": 0.6}
+        fields = {"scene": "oven", "top_k": 5}
+        self.configure("AUTO_SEARCH_CONFIG", full_score_threshold=0.6, region_score_threshold=0.62)
         expected = self.post("/api/search/auto/url", json={"image_url": link, "trace_id": "t-3", **fields})
         body = self.post("/api/tools/auto-search/url", json={"image_url": link, "trace_id": "t-3", "max_regions": 1, **fields})
         self.assertEqual((body["image"]["source"], body["image"]["name"]), ("url", link))
-        self.assertEqual((body["search"]["scene"], body["search"]["score_threshold"]), ("oven", 0.6))
+        self.assertEqual(body["search"]["scene"], "oven")
+        self.assertEqual(self.thresholds(body), ((0.6, 0.62), (0.6, 0.62)))
         self.assertEqual(body["timing"][0]["name"], "图像下载")
         self.assertEqual([box["status"] for box in body["detection"]["boxes"]], ["too_small", "used", "over_limit", "over_limit"])
         # 换了 max_regions：只剩左边的框；其余和业务搜图一样
@@ -484,7 +510,7 @@ class AutoSearchTraceTests(unittest.TestCase):
 
     def test_the_first_and_last_lines_of_the_log_tell_it_apart_from_a_business_request(self):
         with self.assertLogs(level="INFO") as logs:
-            self.trace(trace_id="t-4", max_regions="1", omit_score_threshold=True)
+            self.trace(trace_id="t-4", max_regions="1")
         lines = [(record.name, record.getMessage()) for record in logs.records]
         steps = [text.split(" | ")[0] for name, text in lines if name == "svc.auto_search"]
         self.assertEqual(steps, ["整图搜索完成", "区域搜索完成", "菜谱识别完成"])
@@ -500,15 +526,22 @@ class AutoSearchTraceTests(unittest.TestCase):
         self.assertTrue(last.startswith("模型工具·业务搜图(上传文件) | "), last)
         self.assertTrue(last.endswith("参数=top_k=10, global_fallback=False, max_regions=1 | trace_id=t-4"), last)
 
-        with self.assertLogs("svc.auto_search_trace", level="INFO") as logs:
+        # 只为这一次换的值也在参数里（两个相似度阈值在前）
+        with self.assertLogs(level="INFO") as logs:
             self.post("/api/tools/auto-search/url", json={
                 "image_url": "https://x.example/dish.png", "caption": "food", "trace_id": "t-5",
+                "full_score_threshold": 0.9, "region_score_threshold": 0.75,
             })
+        (first, _) = [record.getMessage() for record in logs.records if record.name == "svc.auto_search_trace"]
         self.assertEqual(
-            logs.records[0].getMessage(),
+            first,
             "模型工具·业务搜图(图片链接)开始 | 参数=image_url=https://x.example/dish.png, top_k=10,"
-            " global_fallback=False, caption=food | trace_id=t-5",
+            " global_fallback=False, full_score_threshold=0.9, region_score_threshold=0.75, caption=food | trace_id=t-5",
         )
+        # 各步骤那几行写的是这一次实际用的阈值
+        steps = {text.split(" | ")[0]: text for text in (r.getMessage() for r in logs.records if r.name == "svc.auto_search")}
+        self.assertIn(" | 结果=0 | 阈值=0.9 | trace_id=t-5", steps["整图搜索完成"])
+        self.assertIn(" | 检测框=2 | 结果=1 | 阈值=0.75 | ", steps["区域搜索完成"])
 
         # 请求失败也先有进来时的那一行
         with self.assertLogs("svc.auto_search_trace", level="INFO") as logs:
@@ -520,71 +553,110 @@ class AutoSearchTraceTests(unittest.TestCase):
         self.assertEqual(last.levelno, logging.WARNING)
         self.assertTrue(last.getMessage().startswith("模型工具·业务搜图(上传文件)失败 | "))
 
+    # -- 两个相似度阈值：取自配置，整图和区域各用各的 --------------------------------------
 
-    def test_omitted_and_json_null_score_threshold_default_to_0_8(self):
-        file_omit = self.trace(trace_id="t-omit", omit_score_threshold=True)
-        self.assertIsNone(file_omit["request"]["score_threshold"])
-        self.assertEqual(file_omit["search"]["score_threshold"], 0.8)
-        business_omit = self.business(trace_id="t-omit", omit_score_threshold=True)
-        self.assertEqual(file_omit["answer"], business_omit)
+    def test_without_the_section_both_thresholds_are_0_8(self):
+        del self.runtime.config["AUTO_SEARCH_CONFIG"]
+        self.vectors.near[LEFT_CROP] = [(ROW_A, 0.85), (ROW_B, 0.6)]
+        body = self.trace(trace_id="t-default")
+        self.assertEqual(self.thresholds(body), ((0.8, 0.8), (0.8, 0.8)))
+        self.assertEqual((body["request"]["full_score_threshold"], body["request"]["region_score_threshold"]), (None, None))
+        self.assertEqual(self.searched_with(), ([0.8] * 3, 3))  # 整图 + 两个框；最相近的图另外三次不设阈值
+        self.assertEqual([item["details"].get("id") for item in body["answer"]["items"]], [ROW_A, None])  # A 和菜谱卡
+        self.assertEqual(body["answer"], self.business(trace_id="t-default"))
 
-        url_omit = self.post("/api/tools/auto-search/url", json={
-            "image_url": "https://x.example/dish.png", "trace_id": "t-url-omit",
-        })
-        url_null = self.post("/api/tools/auto-search/url", json={
-            "image_url": "https://x.example/dish.png", "score_threshold": None, "trace_id": "t-url-null",
-        })
-        url_explicit = self.post("/api/tools/auto-search/url", json={
-            "image_url": "https://x.example/dish.png", "score_threshold": 0.8, "trace_id": "t-url-08",
-        })
-        for body, raw in ((url_omit, None), (url_null, None), (url_explicit, 0.8)):
-            with self.subTest(raw=raw, trace_id=body["trace_id"]):
-                self.assertEqual(body["request"]["score_threshold"], raw)
-                self.assertEqual(body["search"]["score_threshold"], 0.8)
-        business_url_omit = self.post("/api/search/auto/url", json={
-            "image_url": "https://x.example/dish.png", "trace_id": "t-biz-url-omit",
-        })
-        business_url_null = self.post("/api/search/auto/url", json={
-            "image_url": "https://x.example/dish.png", "score_threshold": None, "trace_id": "t-biz-url-null",
-        })
-        self.assertEqual(url_omit["answer"]["items"], business_url_omit["items"])
-        self.assertEqual(url_null["answer"]["items"], business_url_null["items"])
-        self.assertEqual(url_omit["answer"]["items"], url_explicit["answer"]["items"])
+    def test_the_whole_image_and_the_regions_each_use_their_own_threshold(self):
+        self.configure("AUTO_SEARCH_CONFIG", full_score_threshold=0.9, region_score_threshold=0.62)
+        self.vectors.near[WHOLE] = [(ROW_D, 0.85), (ROW_A, 0.41)]
+        body = self.trace(trace_id="t-own")
+        self.assertEqual(self.thresholds(body), ((0.9, 0.62), (0.9, 0.62)))
+        self.assertEqual(self.searched_with(), ([0.62, 0.62, 0.9], 3))  # 整图按 0.9，两个框按 0.62
+        # 整图的 0.85 不够它的 0.9；区域里更低的 0.65 却够区域的 0.62
+        self.assertEqual(
+            self.statuses(body["whole_image"]["candidates"]), [(ROW_D, "below_threshold"), (ROW_A, "below_threshold")]
+        )
+        left, right = (region["candidates"] for region in body["region_search"]["regions"])
+        self.assertEqual(self.statuses(left), [(ROW_A, "returned"), (ROW_B, "below_threshold")])
+        self.assertEqual(self.statuses(right), [(ROW_B, "returned"), (ROW_C, "returned"), (ROW_D, "below_threshold")])
+        self.assertEqual((body["whole_image"]["results"], body["region_search"]["results"]), (0, 3))
+        self.assertEqual(body["answer"], self.business(trace_id="t-own"))
 
-    def test_explicit_score_thresholds_and_out_of_range(self):
-        for raw, expected in (("0", 0.0), ("0.55", 0.55), ("0.8", 0.8), ("1", 1.0)):
-            with self.subTest(raw=raw):
-                self.setUp()
-                body = self.trace(score_threshold=raw)
-                self.assertEqual(body["request"]["score_threshold"], expected)
-                self.assertEqual(body["search"]["score_threshold"], expected)
-        for raw in ("0.1", "0.29", "1.01", "-1"):
-            with self.subTest(raw=raw):
-                self.assertEqual(
-                    self.trace(score_threshold=raw, status=422)["error"],
-                    "SEARCH_BAD_SCORE_THRESHOLD",
-                )
-        body = self.post("/api/search/auto/url", status=422, json={
-            "image_url": "https://x.example/dish.png", "score_threshold": 0.1,
+        # 反过来，整图松、区域严：整图的结果就是答案，区域只剩 0.8 的 A
+        self.setUp()
+        self.configure("AUTO_SEARCH_CONFIG", full_score_threshold=0.5, region_score_threshold=0.75)
+        body = self.trace(trace_id="t-own")
+        self.assertEqual(self.searched_with(), ([0.5, 0.75, 0.75], 3))
+        self.assertEqual(self.statuses(body["whole_image"]["candidates"]), [(ROW_D, "returned"), (ROW_A, "below_threshold")])
+        left, right = (region["candidates"] for region in body["region_search"]["regions"])
+        self.assertEqual(self.statuses(left), [(ROW_A, "returned"), (ROW_B, "below_threshold")])
+        self.assertEqual(
+            self.statuses(right), [(ROW_B, "below_threshold"), (ROW_C, "below_threshold"), (ROW_D, "below_threshold")]
+        )
+        self.assertEqual([item["details"]["id"] for item in body["answer"]["items"]], [ROW_D])
+        self.assertEqual(body["answer"], self.business(trace_id="t-own"))
+
+    def test_either_threshold_can_be_changed_for_one_request(self):
+        before = copy.deepcopy(self.runtime.config)
+        body = self.trace(full_score_threshold="0.5", region_score_threshold="0.75")
+        self.assertEqual((body["request"]["full_score_threshold"], body["request"]["region_score_threshold"]), (0.5, 0.75))
+        # 这一次用的是请求给的；配置里的还是原来的，一起给出来对照
+        self.assertEqual(self.thresholds(body), ((0.5, 0.75), (0.55, 0.55)))
+        self.assertEqual(self.searched_with(), ([0.5, 0.75, 0.75], 3))
+        self.assertEqual(self.statuses(body["whole_image"]["candidates"]), [(ROW_D, "returned"), (ROW_A, "below_threshold")])
+        self.assertEqual([item["details"]["id"] for item in body["answer"]["items"]], [ROW_D])
+        self.assertEqual(body["region_search"]["results"], 1)  # 0.75：只有 0.8 的 A
+
+        # 只换一个：另一个用配置里的。0 是不设阈值，1 是最严的
+        for fields, used in (
+            ({"full_score_threshold": "0.9"}, (0.9, 0.55)),
+            ({"region_score_threshold": "0.3"}, (0.55, 0.3)),
+            ({"region_score_threshold": "0"}, (0.55, 0.0)),
+            ({"full_score_threshold": "1", "region_score_threshold": "0.3"}, (1.0, 0.3)),
+        ):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.thresholds(self.trace(**fields)), (used, (0.55, 0.55)))
+        # 配置没有动：业务搜图照旧
+        self.assertEqual(self.runtime.config, before)
+        self.assertEqual([item["source"] for item in self.business()["items"]], ["self", "self", "self", "recipe"])
+
+    def test_a_threshold_given_outside_the_range_is_refused_before_anything_runs(self):
+        for field in ("full_score_threshold", "region_score_threshold"):
+            for raw in ("0.1", "0.29", "1.01", "-1", "nan"):
+                with self.subTest(field=field, raw=raw):
+                    body = self.trace(status=422, **{field: raw})
+                    self.assertEqual(body["error"], "SEARCH_BAD_SCORE_THRESHOLD")
+                    self.assertIn(f"{field}: ", body["detail"])  # 说明是哪一个
+        body = self.post("/api/tools/auto-search/url", status=422, json={
+            "image_url": "https://x.example/dish.png", "region_score_threshold": 0.1,
         })
         self.assertEqual(body["error"], "SEARCH_BAD_SCORE_THRESHOLD")
+        # 没读图、没下载、没搜
+        self.assertEqual((self.embedding.sizes, self.detector.calls, self.fetch.call_count), ([], [], 0))
 
-    def test_whole_image_and_regions_share_the_same_threshold(self):
-        for raw, expected, omit in ((None, 0.8, True), (0.6, 0.6, False)):
-            with self.subTest(expected=expected):
-                self.setUp()
-                fields = {"omit_score_threshold": True} if omit else {"score_threshold": str(raw)}
-                body = self.trace(**fields)
-                self.assertEqual(body["search"]["score_threshold"], expected)
-                filtered = [value for value in self.vectors.thresholds if value is not None]
-                unfiltered = [value for value in self.vectors.thresholds if value is None]
-                self.assertEqual(filtered, [expected] * 3)  # 整图 + 两个检测框
-                self.assertEqual(len(unfiltered), 3)  # explain 另一次不设阈值
+    def test_a_section_that_cannot_be_used_fails_the_request_and_names_the_key(self):
+        """阈值决定返回什么：配置里的读不出来时不猜一个值继续。业务搜图和排查都返回 NOT_READY。"""
+        self.configure("AUTO_SEARCH_CONFIG", region_score_threshold=1.8)
+        for call in (self.business, self.trace):
+            with self.subTest(call=call.__name__):
+                body = call(status=503)
+                self.assertEqual(body["error"], "NOT_READY")
+                self.assertIn("AUTO_SEARCH_CONFIG 配置有误：AUTO_SEARCH_CONFIG.region_score_threshold", body["detail"])
+        self.assertEqual((self.embedding.sizes, self.detector.calls), ([], []))
+        # 只为这一次把写错的那一项换掉，排查照样能跑；配置里的读不出来，给 null
+        body = self.trace(region_score_threshold="0.62")
+        self.assertEqual(self.thresholds(body), ((0.55, 0.62), (None, None)))
+        self.assertEqual(body["region_search"]["results"], 3)
 
-        same = self.trace(score_threshold="0.6")
-        left, right = (region["candidates"] for region in same["region_search"]["regions"])
-        self.assertEqual(self.statuses(left), [(ROW_A, "returned"), (ROW_B, "duplicate")])
-        self.assertEqual(self.statuses(right), [(ROW_B, "returned"), (ROW_C, "returned"), (ROW_D, "below_threshold")])
+    def test_score_threshold_is_no_longer_a_request_parameter(self):
+        link = "https://x.example/dish.png"
+        # JSON 请求体里不认识的字段一向返回 422
+        for path in ("/api/search/auto/url", "/api/tools/auto-search/url"):
+            with self.subTest(path=path):
+                body = self.post(path, status=422, json={"image_url": link, "score_threshold": 0.3})
+                self.assertEqual(body["error"], "VALIDATION_ERROR")
+        # 表单里多出来的字段一向被忽略：照样按配置的阈值
+        self.assertEqual(self.business(trace_id="t-6", score_threshold="0"), self.business(trace_id="t-6"))
+        self.assertEqual(self.thresholds(self.trace(score_threshold="0")), ((0.55, 0.55), (0.55, 0.55)))
 
 
 if __name__ == "__main__":

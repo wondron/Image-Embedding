@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  conclusion, detectionSummary, fallbackSummary, formatMs, recipeSummary, regionSummary, stepMs, toAutoTrace, wholeSummary,
+  conclusion, configuredThresholds, detectionSummary, fallbackSummary, formatMs, recipeSummary, regionSummary, retune, stepMs,
+  thresholdsOf, toAutoTrace, wholeSummary,
   type AutoTrace,
 } from './autoTrace'
 
@@ -19,9 +20,10 @@ function body(change: (body: Body) => void = () => {}): Body {
   const trace: Body = {
     ok: true, trace_id: 't-1', elapsed_ms: 812.4, timing: [{ name: '整图搜索', ms: 60 }, { name: '等待区域搜索', ms: 700 }],
     image: { source: 'file', name: 'dish.png', bytes: 2048, width: 200, height: 100 },
-    request: { scene: 'general', top_k: 10, score_threshold: null, global_fallback: false, caption: null, box_threshold: null, text_threshold: null, max_regions: null, recipe_threshold: 0.9 },
+    request: { scene: 'general', top_k: 10, full_score_threshold: null, region_score_threshold: null, global_fallback: false, caption: null, box_threshold: null, text_threshold: null, max_regions: null, recipe_threshold: 0.9 },
     search: {
-      scene: 'general', scene_name: '通用', top_k: 10, score_threshold: 0.55, model: 'cls:v2', collection: 'images_v2', dim: 1024, distance: 'cosine',
+      scene: 'general', scene_name: '通用', top_k: 10, full_score_threshold: 0.55, region_score_threshold: 0.55,
+      configured_full_score_threshold: 0.55, configured_region_score_threshold: 0.55, model: 'cls:v2', collection: 'images_v2', dim: 1024, distance: 'cosine',
       encoder: { model_path: 'emb/cls.onnx', input_size: [224, 224], interpolation: 'cubic', output_name: 'cls_emb' },
     },
     whole_image: step({ timing: [{ name: 'embedding推理', ms: 45.1 }, { name: 'vector搜索', ms: 12 }], results: 0, candidates: [candidate('d', 0.5312, 'below_threshold'), candidate('a', 0.41, 'below_threshold')] }),
@@ -73,9 +75,12 @@ describe('reading a 业务搜图 trace', () => {
   it('keeps what each step was given and found, with the later steps paired to the used boxes', () => {
     const raw = body()
     const trace = toAutoTrace(raw)!
-    expect(trace.search).toMatchObject({ scene: 'general', sceneName: '通用', topK: 10, scoreThreshold: 0.55, model: 'cls:v2', encoder: { inputSize: [224, 224] } })
+    expect(trace.search).toMatchObject({
+      scene: 'general', sceneName: '通用', topK: 10, fullScoreThreshold: 0.55, regionScoreThreshold: 0.55,
+      configuredFullScoreThreshold: 0.55, configuredRegionScoreThreshold: 0.55, model: 'cls:v2', encoder: { inputSize: [224, 224] },
+    })
     // what the request left out is null; what it gave stays apart from the configured values
-    expect(trace.request).toMatchObject({ scoreThreshold: null, caption: null, recipeThreshold: 0.9 })
+    expect(trace.request).toMatchObject({ fullScoreThreshold: null, regionScoreThreshold: null, caption: null, recipeThreshold: 0.9 })
     expect(trace.whole.candidates.map(item => [item.id, item.similarity, item.status, item.image?.category])).toEqual([
       ['d', 0.5312, 'below_threshold', '牛排'], ['a', 0.41, 'below_threshold', '牛排'],
     ])
@@ -106,7 +111,8 @@ describe('reading a 业务搜图 trace', () => {
       raw => { raw.ok = false },
       raw => { delete raw.whole_image },
       raw => { raw.image.width = 0 },
-      raw => { raw.search.score_threshold = 2 },
+      raw => { raw.search.full_score_threshold = 2 },
+      raw => { delete raw.search.region_score_threshold },
       raw => { raw.whole_image.status = 'maybe' },
       raw => { raw.whole_image.candidates = null },
       raw => { raw.whole_image.candidates[0].similarity = 1.4 },
@@ -123,12 +129,12 @@ describe('reading a 业务搜图 trace', () => {
 
 describe('what the page says about a trace', () => {
   it('the whole image: how many passed, or what the closest one lacks', () => {
-    expect(wholeSummary(read())).toEqual({ tone: 'none', text: '没有达到阈值的图：最相近的一张相似度 0.5312，离 0.55 还差 0.0188。' })
+    expect(wholeSummary(read())).toEqual({ tone: 'none', text: '没有达到整图阈值 0.55 的图：最相近的一张相似度 0.5312，还差 0.0188。' })
     const found = (raw: Body) => { raw.whole_image.results = 1; raw.whole_image.candidates = [candidate('d', 0.9, 'returned'), candidate('gone', 0.8, 'not_found')] }
     expect(wholeSummary(read(found))).toEqual({
-      tone: 'good', text: '1 条达到阈值 0.55。另有 1 张在向量库里排得上，但数据库里查不到（已删除，或不在这个场景里），到「数据核对」查一下。',
+      tone: 'good', text: '1 条达到整图阈值 0.55。另有 1 张在向量库里排得上，但数据库里查不到（已删除，或不在这个场景里），到「数据核对」查一下。',
     })
-    expect(wholeSummary(read(raw => { raw.search.score_threshold = 0; raw.whole_image.results = 2 })).text).toBe('不设阈值，返回最相近的 2 条。')
+    expect(wholeSummary(read(raw => { raw.search.full_score_threshold = 0; raw.whole_image.results = 2 })).text).toBe('不设阈值，返回最相近的 2 条。')
     expect(wholeSummary(read(raw => { raw.whole_image.candidates = [] })).text).toBe('这个场景的向量库里没有图片。')
     expect(wholeSummary(read(raw => { raw.whole_image.candidates = [candidate('gone', 0.9, 'not_found')] })).text).toContain('最相近的一张相似度 0.9000，但数据库里查不到它')
   })
@@ -142,13 +148,14 @@ describe('what the page says about a trace', () => {
   })
 
   it('region search: the merged count, or the closest miss and the box it came from', () => {
-    expect(regionSummary(read())).toEqual({ tone: 'good', text: '2 个框分别搜自建库，合并后 2 条。' })
+    expect(regionSummary(read())).toEqual({ tone: 'good', text: '2 个框分别搜自建库（区域阈值 0.55），合并后 2 条。' })
+    expect(regionSummary(read(raw => { raw.search.region_score_threshold = 0 })).text).toBe('2 个框分别搜自建库（不设阈值），合并后 2 条。')
     const missed = (raw: Body) => {
       raw.region_search.results = 0
       raw.region_search.regions[0].candidates = [candidate('a', 0.5, 'below_threshold')]
       raw.region_search.regions[1].candidates = [candidate('b', 0.54, 'below_threshold')]
     }
-    expect(regionSummary(read(missed))).toEqual({ tone: 'none', text: '没有达到阈值的图：最相近的一张（#2 框搜到的）相似度 0.5400，离 0.55 还差 0.0100。' })
+    expect(regionSummary(read(missed))).toEqual({ tone: 'none', text: '没有达到区域阈值 0.55 的图：最相近的一张（#2 框搜到的）相似度 0.5400，还差 0.0100。' })
     const failed = { ok: false, error: 'SEARCH_BAD_IMAGE', detail: null, elapsed_ms: 1, candidates: [] }
     expect(regionSummary(read(raw => { missed(raw); raw.region_search.regions[1] = failed })).text).toContain('（#1 框搜到的）相似度 0.5000')
     expect(regionSummary(read(raw => { raw.region_search.results = 0; raw.region_search.regions = [failed, failed] }))).toEqual({ tone: 'bad', text: '每个框的搜索都失败了。' })
@@ -163,7 +170,9 @@ describe('what the page says about a trace', () => {
 
   it('a step that failed or did not run says why', () => {
     const off = (status: string, reason: string) => (raw: Body) => { Object.assign(raw.region_search, { status, reason, results: 0, regions: [] }) }
-    expect(regionSummary(read(off('skipped', 'score_threshold=0，只要库里有图，整图就一定有结果')))).toEqual({ tone: 'off', text: '没有做：score_threshold=0，只要库里有图，整图就一定有结果' })
+    expect(regionSummary(read(off('skipped', '整图不设阈值（full_score_threshold 为 0），只要库里有图，整图就一定有结果')))).toEqual({
+      tone: 'off', text: '没有做：整图不设阈值（full_score_threshold 为 0），只要库里有图，整图就一定有结果',
+    })
     expect(regionSummary(read(off('failed', 'RuntimeError: CUDA out of memory')))).toEqual({ tone: 'bad', text: '失败：RuntimeError: CUDA out of memory' })
   })
 
@@ -189,5 +198,106 @@ describe('what the page says about a trace', () => {
   it('adds up a step\'s stages and writes times people read', () => {
     expect(stepMs(read().whole.timing)).toBeCloseTo(57.1)
     expect([0, 0.94, 9.96, 45.4, 999.4, 1204].map(formatMs)).toEqual(['0 ms', '0.9 ms', '10 ms', '45 ms', '999 ms', '1.20 s'])
+  })
+})
+
+describe('trying other thresholds on a trace (阈值调节)', () => {
+  const statuses = (trace: AutoTrace) => ({
+    whole: trace.whole.candidates.map(item => item.status),
+    regions: trace.regionSearch.regions.map(region => region.candidates.map(item => `${item.id}:${item.status}`)),
+  })
+  const cards = (trace: AutoTrace) => trace.answer.items.map(item => [item.source, item.id, item.similarity, item.region?.label ?? null])
+
+  it('the thresholds the call used and the configured ones', () => {
+    const trace = read(raw => { raw.search.region_score_threshold = 0.7; raw.search.configured_region_score_threshold = null })
+    expect(thresholdsOf(trace)).toEqual({ full: 0.55, region: 0.7 })
+    expect(configuredThresholds(trace)).toBeNull()
+    expect(configuredThresholds(read())).toEqual({ full: 0.55, region: 0.55 })
+  })
+
+  it('at the thresholds of the call it is the call itself', () => {
+    const trace = read()
+    expect(retune(trace, { full: 0.55, region: 0.55 })).toEqual({ trace, unknown: null })
+    expect(retune(trace, { full: 0.55, region: 0.55 }).trace).toBe(trace)
+  })
+
+  it('a lower whole-image threshold: the whole image answers, the later steps are not used', () => {
+    const { trace, unknown } = retune(read(), { full: 0.5, region: 0.55 })
+    expect(unknown).toBeNull()
+    expect(statuses(trace).whole).toEqual(['returned', 'below_threshold'])
+    expect([trace.whole.results, trace.detection.used, trace.regionSearch.used, trace.recipe.used]).toEqual([1, false, false, false])
+    expect(cards(trace)).toEqual([['self', 'd', 0.5312, null]])
+    expect(trace.answer).toMatchObject({ source: 'self', fallback: { status: 'not_needed' }, traceId: 't-1', scene: 'general' })
+    expect(wholeSummary(trace).text).toBe('1 条达到整图阈值 0.5。')
+    expect(conclusion(trace).text).toBe('返回整图搜索的 1 条结果。业务搜图到这里就结束了，后面几步的结果不用。')
+    expect(fallbackSummary(trace).text).toBe('前面已经有结果，不用兜底。')
+    // no whole-image threshold: everything the database has comes back
+    expect(cards(retune(read(), { full: 0, region: 0.55 }).trace).map(card => card[1])).toEqual(['d', 'a'])
+  })
+
+  it('the boxes merge as the server merges them: the closest box keeps an image, the first on a tie, top_k at most', () => {
+    // 0.75: only a (0.8) of the first box passes; the recipe card follows the region hits
+    const higher = retune(read(), { full: 0.55, region: 0.75 }).trace
+    expect(statuses(higher).regions).toEqual([['a:returned', 'b:below_threshold'], ['b:below_threshold', 'd:below_threshold']])
+    expect(cards(higher)).toEqual([['self', 'a', 0.8, 'food'], ['recipe', 'recipe-2', null, null]])
+    expect(higher.answer.items[1]).toMatchObject({ title: '清蒸鲈鱼', tags: '清蒸鲈鱼', imageUrl: null })
+    expect(higher.answer.items[0].region?.box).toEqual([0, 0, 100, 100])
+    expect(regionSummary(higher).text).toBe('2 个框分别搜自建库（区域阈值 0.75），合并后 1 条。')
+    expect(conclusion(higher).text).toBe('整图没有达到阈值的结果，返回区域搜索的 1 条结果和菜谱识别的一条结果。')
+    // 0.5: b is closer to the second box; d (exactly 0.5) passes
+    const lower = retune(read(), { full: 0.55, region: 0.5 }).trace
+    expect(statuses(lower).regions).toEqual([['a:returned', 'b:duplicate'], ['b:returned', 'd:returned']])
+    expect(cards(lower).map(card => card.slice(1, 4))).toEqual([['a', 0.8, 'food'], ['b', 0.7, 'dish'], ['d', 0.5, 'dish'], ['recipe-4', null, null]])
+    // top_k cuts the merged list; on a tie the earlier box keeps the image
+    const cut = retune(read(raw => { raw.search.top_k = 2 }), { full: 0.55, region: 0.5 }).trace
+    expect(statuses(cut).regions[1]).toEqual(['b:returned', 'd:over_top_k'])
+    const tie = retune(read(raw => { raw.region_search.regions[1].candidates = [candidate('a', 0.8, 'duplicate')] }), { full: 0.55, region: 0.6 }).trace
+    expect(statuses(tie).regions).toEqual([['a:returned', 'b:returned'], ['a:duplicate']])
+  })
+
+  it('nothing left: no fallback, the call\'s fallback, or what only a new run can tell', () => {
+    const noDish = (raw: Body) => { raw.recipe.names = []; raw.answer.items = raw.answer.items.slice(0, 2) }
+    const disabled = retune(read(noDish), { full: 0.55, region: 0.9 })
+    expect(disabled.unknown).toBeNull()
+    expect(disabled.trace.answer).toMatchObject({ items: [], source: 'empty', fallback: { status: 'disabled' } })
+    expect(conclusion(disabled.trace)).toEqual({ tone: 'none', text: '返回空结果：自建库没有达到阈值的结果，菜谱识别没有识别到菜名，未开启 Global 兜底' })
+    expect(fallbackSummary(disabled.trace).text).toBe('前面都没有结果，但请求没有开兜底（global_fallback=false）。')
+
+    // the call never asked Global
+    const asked = retune(read(raw => { noDish(raw); raw.request.global_fallback = true }), { full: 0.55, region: 0.9 })
+    expect(asked.unknown?.step).toBe('fallback')
+    expect(asked.trace.answer.items).toEqual([])
+
+    // the call did: Global's answer stands; once the whole image has hits it is not needed
+    const global = { source: 'global', tags: '番茄', description: '', original_url: 'https://img.test/a.jpg', similarity: null, details: { images: [] } }
+    const fellBack = (raw: Body) => {
+      raw.request.global_fallback = true
+      raw.recipe.names = []
+      raw.region_search.results = 0
+      raw.region_search.regions.forEach((region: Body) => { region.candidates = [candidate('a', 0.5, 'below_threshold')] })
+      Object.assign(raw.fallback, { status: 'hit', results: 1, timing: [{ name: 'global搜索', ms: 900 }] })
+      raw.answer = { ...raw.answer, fallback: { status: 'hit' }, items: [global] }
+    }
+    const still = retune(read(fellBack), { full: 0.55, region: 0.6 })
+    expect([still.unknown, still.trace.answer.items.map(item => item.source), still.trace.fallback.status]).toEqual([null, ['global'], 'hit'])
+    const whole = retune(read(fellBack), { full: 0.5, region: 0.6 }).trace
+    expect([cards(whole), whole.fallback.status, whole.fallback.timing]).toEqual([[['self', 'd', 0.5312, null]], 'not_needed', []])
+  })
+
+  it('the call had no whole-image threshold: what the later steps find takes a new run', () => {
+    const noThreshold = (raw: Body) => {
+      raw.search.full_score_threshold = 0
+      Object.assign(raw.whole_image, { results: 2, candidates: [candidate('d', 0.5312, 'returned'), candidate('a', 0.41, 'returned')] })
+      const skipped = { status: 'skipped', reason: '整图不设阈值（full_score_threshold 为 0），只要库里有图，整图就一定有结果', used: false, timing: [] }
+      Object.assign(raw.detection, skipped, { boxes: [] })
+      Object.assign(raw.region_search, skipped, { results: 0, regions: [] })
+      Object.assign(raw.recipe, skipped, { regions: [], names: [] })
+      raw.answer.items = [{ source: 'self', ...hit('d', 0.5312, '牛排') }, { source: 'self', ...hit('a', 0.41, '牛排') }]
+    }
+    expect(cards(retune(read(noThreshold), { full: 0.5, region: 0.55 }).trace).map(card => card[1])).toEqual(['d'])
+    const unknown = retune(read(noThreshold), { full: 0.6, region: 0.55 })
+    expect(unknown.unknown?.step).toBe('regions')
+    expect(unknown.trace.answer.items).toEqual([])
+    expect(unknown.trace.whole.results).toBe(0)
   })
 })

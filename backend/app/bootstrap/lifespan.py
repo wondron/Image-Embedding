@@ -12,7 +12,7 @@ from app.bootstrap.state import ApplicationState
 from app.core import errors
 from app.core.config.enum_store import get_enum_store
 from app.core.config.nacos import NacosConfigProvider, NacosConfigSnapshot
-from app.core.config.settings import ImageDownloadSettings, Settings, config_flag, settings
+from app.core.config.settings import AutoSearchSettings, ImageDownloadSettings, Settings, config_flag, settings
 from app.core.observability.logging import setup_logger
 
 
@@ -269,6 +269,23 @@ def apply_download_policy(config: dict) -> None:
                        ", ".join(str(network) for network in trusted))
 
 
+def check_auto_search_config(config: dict) -> None:
+    """启动时读一次 AUTO_SEARCH_CONFIG（业务搜图整图搜索和区域搜索的相似度阈值），把用的值记下来；
+    写错时提前记一条错误。写错不阻止启动：修好之前业务搜图返回 NOT_READY（app.api.services.auto_search），
+    其他接口照常；在 Nacos 里改对后不用重启。
+    """
+    try:
+        thresholds = AutoSearchSettings.from_config(config)
+    except ValueError as exc:
+        logger.error("AUTO_SEARCH_CONFIG 配置有误，修好之前业务搜图返回 NOT_READY：%s", exc)
+        return
+    logger.info("业务搜图阈值 | %s", _thresholds_text(thresholds))
+
+
+def _thresholds_text(thresholds: AutoSearchSettings) -> str:
+    return f"整图={thresholds.full_score_threshold:g} | 区域={thresholds.region_score_threshold:g}（0 为不设阈值）"
+
+
 def load_enum_file() -> None:
     """启动时读取 config/param/enums.yaml，提前记录文件中的错误。
 
@@ -429,10 +446,13 @@ def apply_nacos_config_update(runtime: ApplicationState, provider: NacosConfigPr
     GroundingDINO、分割模型和菜谱识别模型的配置和设备未变时复用实例；需要替换时，先加载并预热
     新实例，全部准备成功后再发布新配置和服务实例。任何一步失败，这次更新整体不生效，原来的配置、
     服务和模型继续使用。RESTART_ONLY_SECTIONS 改了只记一条警告：连接要重启才换。
+    AUTO_SEARCH_CONFIG（业务搜图的两个相似度阈值）写错也算失败，而且最先检查：不然业务搜图会一直返回
+    NOT_READY，直到有人把它改对。
     """
     if runtime.stopping:
         return False
     try:
+        thresholds = AutoSearchSettings.from_config(snapshot.config)
         embedder = _loaded_embedder_for(runtime, snapshot.config)
         if embedder is None:
             runs = runtime.settings.warmup.embedding_runs
@@ -462,6 +482,8 @@ def apply_nacos_config_update(runtime: ApplicationState, provider: NacosConfigPr
         detector=detector, segmentor=segmentor, recipe_classifier=recipe_classifier,
     )
     logger.info("Nacos配置重读成功 | data_ids=%s", list(snapshot.data_ids))
+    if previous.get("AUTO_SEARCH_CONFIG") != snapshot.config.get("AUTO_SEARCH_CONFIG"):
+        logger.info("业务搜图阈值已更新，下一次请求起生效 | %s", _thresholds_text(thresholds))
     changed = [name for name in RESTART_ONLY_SECTIONS if previous.get(name) != snapshot.config.get(name)]
     if changed:
         logger.warning("Nacos 里的 %s 改了：检索、入库和模型版本仍用启动时的连接，重启后才按新配置连接",
@@ -484,6 +506,7 @@ async def lifespan(app: FastAPI):
     app.state.runtime = runtime
     logger.info("应用正在启动 | ENV=%s | cfg=%s", runtime.settings.application.env, runtime.config_info,)
     apply_download_policy(config)
+    check_auto_search_config(config)
     load_enum_file()
     logger.info("预热配置 | %s", runtime.settings.warmup)
     embedder = initialize_embedder(runtime)

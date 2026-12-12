@@ -1,12 +1,16 @@
 """业务搜图的区域搜索（AUTO_SEARCH_REGION_CONFIG，app.api.services.region_search）。
 
 它和整图搜索同时启动。整图没有结果时，裁剪 GroundingDINO 的检测框，每个框都用请求的
-scene、top_k 和 score_threshold 搜索；所有框的结果合并（每张已存图片一条，取最高相似度），
+scene、top_k 和配置的区域阈值搜索；所有框的结果合并（每张已存图片一条，取最高相似度），
 从高到低取 top_k 条，每条在 details.region 里标明它的框。整图有结果时立即作为答案返回。
+
+相似度阈值不在请求里：整图搜索和区域搜索各用 AUTO_SEARCH_CONFIG 里自己的那个
+（full_score_threshold、region_score_threshold）。这里的用例大多把两个都设成 0.55。
 
 检测器和编码器都是假的：编码器按像素尺寸区分整图和裁剪图，向量库按向量回答。
 
-    区域搜索完成 | 排队 … | 图像解码 … | 目标检测 … | 区域裁剪 … | 区域检索 … | 耗时 … | 检测框=2 | 结果=3 | 区域检索明细（各框累计）=embedding推理 …, vector搜索 …, 后处理 …
+    整图搜索完成 | embedding推理 … | vector搜索 … | 后处理 … | 耗时 … | 结果=0 | 阈值=0.55
+    区域搜索完成 | 排队 … | 图像解码 … | 目标检测 … | 区域裁剪 … | 区域检索 … | 耗时 … | 检测框=2 | 结果=3 | 阈值=0.55 | 区域检索明细（各框累计）=embedding推理 …, vector搜索 …, 后处理 …
     业务搜图(图片链接) | 接收请求 … | 图像下载 … | 整图搜索 … | 等待区域搜索 … | 总耗时 … | 参数=…
 """
 
@@ -61,6 +65,8 @@ WHOLE, LEFT_CROP, RIGHT_CROP = (HEIGHT, WIDTH), (100, 100), (50, 50)
 VECTORS = {WHOLE: [1.0, 0.0, 0.0, 0.0], LEFT_CROP: [0.0, 1.0, 0.0, 0.0], RIGHT_CROP: [0.0, 0.0, 1.0, 0.0]}
 
 REGION_CONFIG = {"enabled": True, "caption": "food", "box_threshold": 0.4, "text_threshold": 0.4, "max_regions": 5}
+# 整图搜索和区域搜索的相似度阈值：这里的用例大多用同一个值，分开设置的另测
+THRESHOLDS = {"full_score_threshold": 0.55, "region_score_threshold": 0.55}
 FOOD_CONFIG = {
     "FLAB_CONFIG": {
         "API_URL": "https://search.invalid/global_search", "API_KEY": "test-only-key", "DOC_COUNT": 5,
@@ -171,10 +177,12 @@ class FakeVectors:
             RIGHT_CROP: [{"id": ROW_B, "score": 0.7}, {"id": ROW_C, "score": 0.65}, {"id": ROW_D, "score": 0.5}],
         }
         self.on_search = lambda: None
+        self.thresholds = {}  # 每种查询图（按尺寸）搜索时给的 score_threshold
 
     def search(self, vector, *, top_k, score_threshold, scene):
         self.on_search()
         size = {tuple(known): size for size, known in VECTORS.items()}.get(tuple(vector))
+        self.thresholds[size] = score_threshold
         return list(self.hits.get(size, []))[:top_k]
 
 
@@ -200,7 +208,7 @@ class AutoSearchRegionSettingsTests(unittest.TestCase):
         self.assertEqual(AutoSearchRegionSettings.from_config({}), AutoSearchRegionSettings())
         self.assertEqual(
             AutoSearchRegionSettings(),
-            AutoSearchRegionSettings(enabled=False, caption="food", box_threshold=0.4, text_threshold=0.4, max_regions=5),
+            AutoSearchRegionSettings(enabled=False, caption="food", box_threshold=0.3, text_threshold=0.3, max_regions=20),
         )
 
     def test_yaml_scalars_are_coerced(self):
@@ -303,7 +311,8 @@ class BusinessSearchRegionTests(unittest.TestCase):
         self.food.searchFilter.detect.return_value = [dict(GLOBAL_CARD)]
         self.classifier = FakeClassifier()
         self.runtime = ApplicationState(
-            config={"AUTO_SEARCH_REGION_CONFIG": dict(REGION_CONFIG)}, config_info={},
+            config={"AUTO_SEARCH_REGION_CONFIG": dict(REGION_CONFIG), "AUTO_SEARCH_CONFIG": dict(THRESHOLDS)},
+            config_info={},
             http_client=Mock(),
             settings=SimpleNamespace(predict=SimpleNamespace(max_image_bytes=1 << 20, http_timeout=3.0)),
             retrieval=SimpleNamespace(search_uc=search),
@@ -330,16 +339,15 @@ class BusinessSearchRegionTests(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response.json(), logs.records
 
-    def by_url(self, *, omit_score_threshold=False, **fields):
-        # 既有用例显式 0.55，不和 auto 缺省 0.8 绑在一起；缺省另测。
-        if not omit_score_threshold and "score_threshold" not in fields:
-            fields["score_threshold"] = 0.55
-        return self.post("/api/search/auto/url", json={"image_url": "https://x.example/a.png", **fields})
+    def by_url(self, *, status=200, **fields):
+        return self.post("/api/search/auto/url", status=status, json={"image_url": "https://x.example/a.png", **fields})
 
-    def by_file(self, data=QUERY, *, status=200, omit_score_threshold=False, **fields):
-        if not omit_score_threshold and "score_threshold" not in fields:
-            fields["score_threshold"] = 0.55
+    def by_file(self, data=QUERY, *, status=200, **fields):
         return self.post("/api/search/auto/file", status=status, files={"file": ("q.png", data, "image/png")}, data=fields)
+
+    def set_thresholds(self, **values):
+        """像 Nacos 重读配置那样换掉 AUTO_SEARCH_CONFIG：下一次请求起生效。"""
+        self.runtime.config = {**self.runtime.config, "AUTO_SEARCH_CONFIG": values}
 
     def timing_steps(self, records):
         (record,) = [r for r in records if r.name == "autosearch" and "总耗时" in r.getMessage()]
@@ -388,14 +396,108 @@ class BusinessSearchRegionTests(unittest.TestCase):
         self.assertEqual(self.timing_steps(records), ["接收请求", "图像下载", "整图搜索", "等待区域搜索", "总耗时"])
         ((level, text),) = self.region_logs(records)
         self.assertEqual(level, logging.INFO)
-        self.assertRegex(text, rf"^区域搜索完成 \| {TIMING} \| 检测框=2 \| 结果=3 \| 区域检索明细（各框累计）=.* \| trace_id=t-9$")
+        self.assertRegex(
+            text, rf"^区域搜索完成 \| {TIMING} \| 检测框=2 \| 结果=3 \| 阈值=0\.55 \| 区域检索明细（各框累计）=.* \| trace_id=t-9$"
+        )
         self.assertEqual(steps(text), ["排队", "图像解码", "目标检测", "区域裁剪", "区域检索", "耗时"])
         # 两个框的检索，各步骤加在一起
         self.assertEqual(breakdown(text), ["embedding推理", "vector搜索", "后处理"])
         # 整图那一行在前，区域那一行在后
         lines = [r.getMessage() for r in records if r.name == "svc.auto_search"]
         self.assertEqual([line.split(" | ")[0] for line in lines], ["整图搜索完成", "区域搜索完成"])
-        self.assertIn(" | 结果=0 | trace_id=t-9", lines[0])
+        self.assertIn(" | 结果=0 | 阈值=0.55 | trace_id=t-9", lines[0])
+
+    # -- 相似度阈值：取自配置，整图和区域各用各的 ------------------------------------------
+
+    def searched(self):
+        """这一次请求搜过的每种查询图给的 score_threshold，然后清掉记录。"""
+        given, self.vectors.thresholds = self.vectors.thresholds, {}
+        return given
+
+    def test_the_whole_image_and_the_regions_each_use_their_own_threshold(self):
+        self.vectors.hits[WHOLE] = [{"id": ROW_D, "score": 0.85}]
+        cases = (
+            # 整图阈值、区域阈值 -> 返回的（图片, 是不是区域搜到的）
+            (0.9, 0.55, [(ROW_A, True), (ROW_B, True), (ROW_C, True)]),  # 整图 0.85 不够 0.9：区域的，低于 0.55 的 D 不要
+            (0.9, 0.75, [(ROW_A, True)]),  # 区域阈值更严：只剩 0.8 的 A
+            (0.9, 0.3, [(ROW_A, True), (ROW_B, True), (ROW_C, True), (ROW_D, True)]),  # 更松：0.5 的 D 也算
+            (0.9, 0, [(ROW_A, True), (ROW_B, True), (ROW_C, True), (ROW_D, True)]),  # 区域不设阈值
+            (0.8, 0.3, [(ROW_D, False)]),  # 整图 0.85 够 0.8：整图的结果，区域阈值再松也用不上
+        )
+        for whole, region, expected in cases:
+            with self.subTest(whole=whole, region=region):
+                self.set_thresholds(full_score_threshold=whole, region_score_threshold=region)
+                body, records = self.by_url()
+                self.assertEqual([(item["details"]["id"], "region" in item["details"]) for item in body["items"]], expected)
+                self.assertIn(f" | 阈值={whole:g} | ", self.service_line(records, "整图搜索完成"))
+                given = self.searched()
+                self.assertEqual(given[WHOLE], whole)
+                if expected[0][1]:  # 区域搜索给了答案：每个框都按区域阈值搜（0：不给向量库阈值）
+                    self.assertEqual((given[LEFT_CROP], given[RIGHT_CROP]), (region or None,) * 2)
+                    self.assertIn(f" | 阈值={region:g} | ", self.service_line(records, "区域搜索完成"))
+
+    def test_without_the_section_both_thresholds_are_0_8(self):
+        self.runtime.config = {"AUTO_SEARCH_REGION_CONFIG": dict(REGION_CONFIG)}
+        self.vectors.hits[WHOLE] = [{"id": ROW_D, "score": 0.79}]
+        self.vectors.hits[LEFT_CROP] = [{"id": ROW_A, "score": 0.81}, {"id": ROW_B, "score": 0.79}]
+        body, records = self.by_url()
+        self.assertEqual(self.ids(body), [ROW_A])  # 整图 0.79 不够；区域只有 0.81 的 A
+        self.assertEqual(self.searched(), {WHOLE: 0.8, LEFT_CROP: 0.8, RIGHT_CROP: 0.8})
+        self.assertIn(" | 结果=0 | 阈值=0.8 | ", self.service_line(records, "整图搜索完成"))
+        self.assertIn(" | 结果=1 | 阈值=0.8 | ", self.service_line(records, "区域搜索完成"))
+
+    def test_the_request_cannot_set_a_threshold(self):
+        """阈值只按配置。JSON 请求体不认识的字段一向返回 422；表单里多出来的字段一向被忽略。"""
+        self.vectors.hits[WHOLE] = [{"id": ROW_D, "score": 0.1}]
+        for field in ("score_threshold", "full_score_threshold", "region_score_threshold"):
+            with self.subTest(field=field):
+                body, _ = self.by_url(status=422, **{field: 0})
+                self.assertEqual(body["error"], "VALIDATION_ERROR")
+                self.assertEqual(self.searched(), {})  # 什么都没搜
+                body, _ = self.by_file(**{field: "0"})
+                self.assertNotIn(ROW_D, self.ids(body))  # 没有变成「不设阈值」
+                self.assertEqual(self.searched()[WHOLE], 0.55)
+
+    def test_a_section_that_cannot_be_used_fails_the_request_and_names_the_key(self):
+        """阈值决定返回什么：读不出来时不猜一个值继续，请求失败，和检索服务未就绪一样。"""
+        for section, key in (
+            ({"full_score_threshold": 0.1}, "full_score_threshold"),
+            ({"region_score_threshold": 1.5}, "region_score_threshold"),
+            ({"full_score_threshold": "high"}, "full_score_threshold"),
+        ):
+            with self.subTest(section=section):
+                self.set_thresholds(**section)
+                for post in (self.by_url, self.by_file):
+                    body, records = post(status=503)
+                    self.assertEqual(body["error"], "NOT_READY")
+                    self.assertIn(f"AUTO_SEARCH_CONFIG 配置有误：AUTO_SEARCH_CONFIG.{key}", body["detail"])
+                    self.assertEqual([r.getMessage() for r in records if r.name == "svc.auto_search"], [])
+                self.assertEqual((self.searched(), self.detector.calls, self.embedding.sizes), ({}, [], []))
+        self.set_thresholds(**THRESHOLDS)  # 改对了：不用重启
+        self.assertEqual(self.ids(self.by_url()[0]), [ROW_A, ROW_B, ROW_C])
+
+    def test_each_self_built_card_says_which_search_found_it(self):
+        """整图搜索（全局）和区域搜索（局部）找到的结果卡：details.match 分别是 full、region。details 的其余
+        字段是库图自己的（scenes 是它在库里所属的场景），同一张图不管被哪一次搜到都一样，所以要靠 match 区分。
+        """
+        region_cards = self.by_url()[0]["items"]
+        self.assertEqual([item["details"]["match"] for item in region_cards], ["region"] * 3)
+
+        self.vectors.hits[WHOLE] = [{"id": ROW_A, "score": 0.9}]
+        (whole_card,) = self.by_url()[0]["items"]
+        self.assertEqual(whole_card["details"]["match"], "full")
+        self.assertNotIn("region", whole_card["details"])
+
+        region_a = region_cards[0]["details"]  # 区域搜索找到的同一张图 A
+        self.assertEqual(region_a["id"], ROW_A)
+
+        def own(details):
+            return {key: value for key, value in details.items() if key not in ("match", "region")}
+
+        self.assertEqual(own(whole_card["details"]), own(region_a))
+        # region（只有区域搜索的有）、match 在 outputs_heating 之前，outputs_heating 最后
+        self.assertEqual(list(region_a)[-3:], ["region", "match", "outputs_heating"])
+        self.assertEqual(list(whole_card["details"])[-2:], ["match", "outputs_heating"])
 
     def test_top_k_bounds_every_box_and_the_merged_list(self):
         body, _ = self.by_url(top_k=1)
@@ -456,7 +558,8 @@ class BusinessSearchRegionTests(unittest.TestCase):
         self.assertEqual(self.ids(response.json()), [ROW_D])
         self.assertEqual((self.embedding.sizes, self.classifier.calls), ([WHOLE], []))
         self.assertRegex(
-            self.service_line(logs.records, "整图搜索完成"), r" \| 结果=1 \| 已取消=区域搜索、菜谱识别 \| trace_id="
+            self.service_line(logs.records, "整图搜索完成"),
+            r" \| 结果=1 \| 阈值=0\.55 \| 已取消=区域搜索、菜谱识别 \| trace_id=",
         )
 
     def test_max_regions_keeps_the_highest_scores(self):
@@ -503,7 +606,7 @@ class BusinessSearchRegionTests(unittest.TestCase):
         self.assertEqual(self.region_logs(logs.records), [])  # 没人读它的结果
         self.assertEqual(self.timing_steps(logs.records), ["接收请求", "读取上传", "整图搜索", "总耗时"])
         self.assertRegex(
-            self.service_line(logs.records, "整图搜索完成"), r" \| 结果=1 \| 已取消=区域搜索 \| trace_id="
+            self.service_line(logs.records, "整图搜索完成"), r" \| 结果=1 \| 阈值=0\.55 \| 已取消=区域搜索 \| trace_id="
         )
 
     def test_a_detection_that_fails_after_its_search_was_dropped_is_not_reported_as_unretrieved(self):
@@ -622,7 +725,7 @@ class BusinessSearchRegionTests(unittest.TestCase):
         self.assertEqual(body["message"], "自建库没有达到阈值的结果，未开启 Global 兜底")
         ((level, text),) = self.region_logs(records)
         self.assertEqual(level, logging.INFO)
-        self.assertRegex(text, rf"^区域搜索完成 \| {TIMING} \| 检测框=0 \| 结果=0 \| trace_id=")
+        self.assertRegex(text, rf"^区域搜索完成 \| {TIMING} \| 检测框=0 \| 结果=0 \| 阈值=0\.55 \| trace_id=")
         self.assertEqual(steps(text), ["排队", "图像解码", "目标检测", "区域裁剪", "耗时"])  # 没有可检索的框
         self.assertEqual(breakdown(text), [])
         self.assertEqual(self.timing_steps(records), ["接收请求", "图像下载", "整图搜索", "等待区域搜索", "总耗时"])
@@ -663,25 +766,35 @@ class BusinessSearchRegionTests(unittest.TestCase):
         self.assertEqual(self.ids(body), [ROW_A, ROW_B])  # 只有 LEFT 的结果
         ((level, text),) = self.region_logs(records)
         self.assertEqual(level, logging.WARNING)
-        self.assertRegex(text, rf"^区域搜索完成 \| {TIMING} \| 检测框=2 \| 结果=2 \| 失败=1 \| 区域检索明细")
+        self.assertRegex(text, rf"^区域搜索完成 \| {TIMING} \| 检测框=2 \| 结果=2 \| 阈值=0\.55 \| 失败=1 \| 区域检索明细")
         self.assertEqual(steps(text), ["排队", "图像解码", "目标检测", "区域裁剪", "区域检索", "耗时"])  # 有框成功
         self.assertEqual(breakdown(text), ["embedding推理", "vector搜索", "后处理", "embedding推理失败"])
 
     # -- 关闭 ------------------------------------------------------------------------------
 
-    def test_the_switch_and_the_threshold_turn_the_step_off(self):
-        for config, fields in (
-            ({"AUTO_SEARCH_REGION_CONFIG": {**REGION_CONFIG, "enabled": False}}, {}),
-            ({}, {}),
-            ({"AUTO_SEARCH_REGION_CONFIG": dict(REGION_CONFIG)}, {"score_threshold": 0}),  # 整图有结果
+    def test_the_switch_and_a_whole_image_search_without_a_threshold_turn_the_step_off(self):
+        no_threshold = {"full_score_threshold": 0, "region_score_threshold": 0.55}
+        for config, whole_hits in (
+            ({"AUTO_SEARCH_REGION_CONFIG": {**REGION_CONFIG, "enabled": False}}, []),
+            ({}, []),
+            # 整图不设阈值：只要库里有图就有结果，区域搜索用不上
+            ({"AUTO_SEARCH_REGION_CONFIG": dict(REGION_CONFIG), "AUTO_SEARCH_CONFIG": no_threshold}, [{"id": ROW_D, "score": 0.1}]),
         ):
-            with self.subTest(config=config, fields=fields):
+            with self.subTest(config=config):
                 self.runtime.config = config
-                self.vectors.hits[WHOLE] = [] if not fields else [{"id": ROW_D, "score": 0.1}]
-                body, records = self.by_url(**fields)
+                self.vectors.hits[WHOLE] = whole_hits
+                body, records = self.by_url()
                 self.assertEqual(self.detector.calls, [])
                 self.assertEqual(self.region_logs(records), [])
-                self.assertEqual(self.ids(body), [ROW_D] if fields else [])
+                self.assertEqual(self.ids(body), [hit["id"] for hit in whole_hits])
+
+    def test_a_region_search_without_a_threshold_still_runs(self):
+        """只有整图不设阈值才让区域搜索用不上；区域不设阈值时照样检测、搜索。"""
+        self.set_thresholds(full_score_threshold=0.55, region_score_threshold=0)
+        body, records = self.by_url()
+        self.assertEqual(len(self.detector.calls), 1)
+        self.assertEqual(self.ids(body), [ROW_A, ROW_B, ROW_C, ROW_D])
+        self.assertIn(" | 检测框=2 | 结果=4 | 阈值=0 | ", self.service_line(records, "区域搜索完成"))
 
     def test_a_section_that_cannot_be_used_skips_the_step_with_a_warning(self):
         self.runtime.config = {"AUTO_SEARCH_REGION_CONFIG": {**REGION_CONFIG, "box_threshold": 2}}

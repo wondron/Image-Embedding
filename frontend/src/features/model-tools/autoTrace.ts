@@ -1,5 +1,5 @@
 import {
-  toAutoSearchResponse, toSearchImage, type SearchFallbackStatus, type SearchImage, type SearchResponse,
+  toAutoSearchResponse, toSearchImage, type SearchFallback, type SearchFallbackStatus, type SearchImage, type SearchResponse,
 } from '../../entities/search-result'
 import type {
   AutoSearchTraceResponseWire, SearchHitWire, TraceBoxWire, TraceCandidateWire, TraceStepWire, TraceTimingWire,
@@ -61,7 +61,9 @@ export interface AutoTrace {
   /** What the request left out (null) was filled in by the server. */
   request: {
     scene: string | null
-    scoreThreshold: number | null
+    /** The two similarity thresholds given for this call; null: AUTO_SEARCH_CONFIG's. */
+    fullScoreThreshold: number | null
+    regionScoreThreshold: number | null
     globalFallback: boolean
     caption: string | null
     boxThreshold: number | null
@@ -69,13 +71,18 @@ export interface AutoTrace {
     maxRegions: number | null
     recipeThreshold: number | null
   }
-  /** What the library is searched with, the whole image and every box alike. */
+  /** What the library is searched with, the whole image and every box alike but for the threshold. */
   search: {
     scene: string
     sceneName: string | null
     topK: number
-    /** 0: none. */
-    scoreThreshold: number
+    /** The whole image's similarity threshold in this call; 0: none. */
+    fullScoreThreshold: number
+    /** Every box's similarity threshold in this call; 0: none. */
+    regionScoreThreshold: number
+    /** AUTO_SEARCH_CONFIG's, what 业务搜图 itself uses; null when that section cannot be used. */
+    configuredFullScoreThreshold: number | null
+    configuredRegionScoreThreshold: number | null
     model: string
     collection: string
     dim: number
@@ -204,7 +211,8 @@ function readTrace(body: unknown): AutoTrace {
     image: { source: oneOf(image.source, ['file', 'url'] as const), name: asText(image.name) ?? '', bytes: need(asInteger(image.bytes)), width, height },
     request: {
       scene: asText(request.scene),
-      scoreThreshold: asFiniteNumber(request.score_threshold),
+      fullScoreThreshold: unit(request.full_score_threshold),
+      regionScoreThreshold: unit(request.region_score_threshold),
       globalFallback: need(asBoolean(request.global_fallback)),
       caption: asText(request.caption),
       boxThreshold: unit(request.box_threshold),
@@ -216,7 +224,10 @@ function readTrace(body: unknown): AutoTrace {
       scene: need(asText(search.scene)),
       sceneName: asText(search.scene_name),
       topK: need(size(search.top_k)),
-      scoreThreshold: need(unit(search.score_threshold)),
+      fullScoreThreshold: need(unit(search.full_score_threshold)),
+      regionScoreThreshold: need(unit(search.region_score_threshold)),
+      configuredFullScoreThreshold: unit(search.configured_full_score_threshold),
+      configuredRegionScoreThreshold: unit(search.configured_region_score_threshold),
       model: need(asText(search.model)),
       collection: need(asText(search.collection)),
       dim: need(size(search.dim)),
@@ -329,23 +340,24 @@ function goneNote(candidates: readonly TraceCandidate[]): string {
   return gone ? `另有 ${gone} 张在向量库里排得上，但数据库里查不到（已删除，或不在这个场景里），到「数据核对」查一下。` : ''
 }
 
-/** Why none of these candidates is a result: the closest one and what it lacks. */
-function closestMiss(candidates: ReadonlyArray<TraceCandidate & { where?: string }>, threshold: number): string {
+/** Why none of these candidates is a result: the closest one and what it lacks. `name`: which threshold. */
+function closestMiss(candidates: ReadonlyArray<TraceCandidate & { where?: string }>, threshold: number, name: string): string {
   const closest = [...candidates].sort((a, b) => b.similarity - a.similarity)[0]
   if (!closest) return '这个场景的向量库里没有图片。'
   const where = closest.where ?? ''
   if (closest.status === 'not_found') {
     return `最相近的一张${where}相似度 ${formatScore4(closest.similarity)}，但数据库里查不到它（已删除，或不在这个场景里），到「数据核对」查一下。`
   }
-  return `没有达到阈值的图：最相近的一张${where}相似度 ${formatScore4(closest.similarity)}，离 ${formatThreshold(threshold)} 还差 ${formatScore4(threshold - closest.similarity)}。`
+  return `没有达到${name} ${formatThreshold(threshold)} 的图：最相近的一张${where}相似度 ${formatScore4(closest.similarity)}，还差 ${formatScore4(threshold - closest.similarity)}。`
 }
 
 export function wholeSummary({ whole, search }: AutoTrace): StepSummary {
+  const threshold = search.fullScoreThreshold
   if (whole.results > 0) {
-    const found = search.scoreThreshold > 0 ? `${whole.results} 条达到阈值 ${formatThreshold(search.scoreThreshold)}。` : `不设阈值，返回最相近的 ${whole.results} 条。`
+    const found = threshold > 0 ? `${whole.results} 条达到整图阈值 ${formatThreshold(threshold)}。` : `不设阈值，返回最相近的 ${whole.results} 条。`
     return { tone: 'good', text: found + goneNote(whole.candidates) }
   }
-  return { tone: 'none', text: closestMiss(whole.candidates, search.scoreThreshold) }
+  return { tone: 'none', text: closestMiss(whole.candidates, threshold, '整图阈值') }
 }
 
 export function detectionSummary({ detection }: AutoTrace): StepSummary {
@@ -371,11 +383,13 @@ export function regionSummary({ regionSearch, search }: AutoTrace): StepSummary 
   if (!regions.length) return { tone: 'none', text: '没有检测框可搜。' }
   const failed = regions.filter(region => region.error !== null).length
   const note = failed ? `（${failed} 个框搜索失败）` : ''
+  const threshold = search.regionScoreThreshold
   if (results > 0) {
-    return { tone: 'good', text: `${regions.length} 个框分别搜自建库${note}，合并后 ${results} 条。${goneNote(regions.flatMap(region => region.candidates))}` }
+    const by = threshold > 0 ? `区域阈值 ${formatThreshold(threshold)}` : '不设阈值'
+    return { tone: 'good', text: `${regions.length} 个框分别搜自建库（${by}）${note}，合并后 ${results} 条。${goneNote(regions.flatMap(region => region.candidates))}` }
   }
   const found = regions.flatMap((region, index) => region.candidates.map(candidate => ({ ...candidate, where: `（#${index + 1} 框搜到的）` })))
-  return { tone: failed === regions.length ? 'bad' : 'none', text: failed === regions.length ? '每个框的搜索都失败了。' : `${closestMiss(found, search.scoreThreshold)}${note}` }
+  return { tone: failed === regions.length ? 'bad' : 'none', text: failed === regions.length ? '每个框的搜索都失败了。' : `${closestMiss(found, threshold, '区域阈值')}${note}` }
 }
 
 export function recipeSummary({ recipe }: AutoTrace): StepSummary {
@@ -416,4 +430,168 @@ export function conclusion({ whole, answer, fallback }: AutoTrace): StepSummary 
   }
   if (fallback.status === 'hit') return { tone: 'good', text: `自建库和菜谱识别都没有结果，返回现网 Global 的 ${answer.items.length} 条结果。` }
   return { tone: fallback.status === 'failed' ? 'bad' : 'none', text: `返回空结果：${answer.message ?? '没有找到'}` }
+}
+
+// -- other thresholds ----------------------------------------------------------------------
+
+/**
+ * 业务搜图's two similarity thresholds (AUTO_SEARCH_CONFIG.full_score_threshold, region_score_threshold):
+ * 0 is none, anything else 0.30–1.
+ */
+export interface Thresholds {
+  full: number
+  region: number
+}
+
+/** The thresholds the call used. */
+export const thresholdsOf = ({ search }: AutoTrace): Thresholds => ({ full: search.fullScoreThreshold, region: search.regionScoreThreshold })
+
+/** AUTO_SEARCH_CONFIG's, what 业务搜图 itself uses; null when that section cannot be used. */
+export function configuredThresholds({ search }: AutoTrace): Thresholds | null {
+  const { configuredFullScoreThreshold: full, configuredRegionScoreThreshold: region } = search
+  return full === null || region === null ? null : { full, region }
+}
+
+export const sameThresholds = (a: Thresholds, b: Thresholds): boolean => a.full === b.full && a.region === b.region
+
+/** The trace worked out again for other thresholds (retune). */
+export interface Retuned {
+  /** The candidates, steps and answer as they come out at these thresholds. */
+  trace: AutoTrace
+  /**
+   * What only a new run can tell at these thresholds: the steps after the whole image, when the call
+   * did not run them ('regions'); what Global returns, when the call did not ask it ('fallback').
+   */
+  unknown: { step: 'regions' | 'fallback'; text: string } | null
+}
+
+/**
+ * What a candidate comes to at `threshold`, as the server decides it (search_image.py): under the
+ * threshold, or returned when the database has the image.
+ */
+function statusAt(candidate: TraceCandidate, threshold: number): CandidateStatus {
+  if (threshold > 0 && candidate.similarity < threshold) return 'below_threshold'
+  return candidate.image ? 'returned' : 'not_found'
+}
+
+/** A library image as 业务搜图 returns it: its similarity to this query, and the box whose crop found it. */
+function selfCard(candidate: TraceCandidate, box?: TraceBox): SearchImage {
+  const card: SearchImage = { ...candidate.image!, similarity: candidate.similarity }
+  return box ? { ...card, region: { label: box.label, score: box.score, box: box.box } } : card
+}
+
+/** 菜谱识别's card, as entities/search-result reads it: the dish names, no image. */
+function recipeCard(names: readonly string[], index: number): SearchImage {
+  const tags = names.join('、')
+  return {
+    id: `recipe-${index + 1}`, title: tags, tags, description: '', imageUrl: null, thumbnailUrl: null, alternateUrls: [],
+    similarity: null, categoryId: null, category: null, scenes: [], sceneLabel: null, labelStatus: null, foodState: null,
+    heatingGroup: null, width: null, height: null, outputsHeating: false, source: 'recipe', pageUrl: null, siteName: null,
+  }
+}
+
+/**
+ * The boxes' candidates at `threshold`, merged as region_search.merge does: an image more than one box
+ * found stays with the box that found it closest (the earlier box on a tie), the closest top_k stay.
+ */
+function mergeRegions(regions: readonly TraceRegion[], threshold: number, topK: number) {
+  const judged = regions.map(region => (region.error !== null ? region
+    : { ...region, candidates: region.candidates.map(candidate => ({ ...candidate, status: statusAt(candidate, threshold) })) }))
+  const best = new Map<string, { index: number; candidate: TraceCandidate }>()
+  judged.forEach((region, index) => {
+    for (const candidate of region.candidates) {
+      if (candidate.status !== 'returned') continue
+      const kept = best.get(candidate.id)
+      if (!kept || candidate.similarity > kept.candidate.similarity) best.set(candidate.id, { index, candidate })
+    }
+  })
+  // a stable sort keeps the order they were first found in on equal similarity, as Python's does
+  const merged = [...best.values()].sort((a, b) => b.candidate.similarity - a.candidate.similarity).slice(0, topK)
+  const winners = new Map(merged.map(entry => [entry.candidate.id, entry.index]))
+  return {
+    regions: judged.map((region, index): TraceRegion => ({
+      ...region,
+      candidates: region.candidates.map((candidate): TraceCandidate => {
+        if (candidate.status !== 'returned') return candidate
+        const winner = winners.get(candidate.id)
+        return winner === undefined ? { ...candidate, status: 'over_top_k' } : winner === index ? candidate : { ...candidate, status: 'duplicate' }
+      }),
+    })),
+    cards: merged.map(entry => selfCard(entry.candidate, judged[entry.index].box)),
+  }
+}
+
+const EMPTY_MESSAGES = {
+  disabled: '自建库没有达到阈值的结果，未开启 Global 兜底',
+  withRecipe: '自建库没有达到阈值的结果，{recipe}，未开启 Global 兜底',
+} as const
+
+/** Why the answer is empty without a fallback, as auto_search._empty_message words it. */
+function disabledMessage(recipe: TraceStep | null): string {
+  if (recipe === null || recipe.status === 'skipped') return EMPTY_MESSAGES.disabled
+  const cameTo = recipe.status === 'failed' ? '菜谱识别失败' : '菜谱识别没有识别到菜名'
+  return EMPTY_MESSAGES.withRecipe.replace('{recipe}', cameTo)
+}
+
+/**
+ * The trace as 业务搜图 would have come out at other thresholds, worked out from the candidates it
+ * has: the whole image and every box list their top_k closest images whatever their similarity, so
+ * what passes a threshold, how the boxes merge and what comes back can be told without a new call.
+ * Two things cannot (`unknown`): the steps after the whole image, when the call had no whole-image
+ * threshold and skipped them; what Global returns, when the call did not come to it.
+ */
+export function retune(trace: AutoTrace, thresholds: Thresholds): Retuned {
+  if (sameThresholds(thresholds, thresholdsOf(trace))) return { trace, unknown: null }
+  const { whole, detection, regionSearch, recipe, fallback, request, search } = trace
+  const wholeCandidates = whole.candidates.map(candidate => ({ ...candidate, status: statusAt(candidate, thresholds.full) }))
+  const wholeCards = wholeCandidates.filter(candidate => candidate.status === 'returned').map(candidate => selfCard(candidate))
+  // Without a whole-image threshold the whole image has results whenever the scene has images: 业务搜图 does not detect then
+  const later = wholeCards.length === 0 && thresholds.full > 0
+  // ... and so the call itself skipped the steps after the whole image when it had none
+  const ranLater = !(search.fullScoreThreshold === 0 && detection.status === 'skipped')
+  const merged = mergeRegions(regionSearch.regions, thresholds.region, search.topK)
+  const names = later ? recipe.names : []
+  const selfCards = later ? merged.cards : wholeCards
+  const items = names.length ? [...selfCards, recipeCard(names, selfCards.length)] : selfCards
+
+  const notNeeded: SearchFallback = { status: 'not_needed', error: null, detail: null }
+  let unknown: Retuned['unknown'] = null
+  let answer: SearchResponse | null = null // null: worked out from `items` below
+  let message: string | null = null
+  let fallbackStep: AutoTrace['fallback'] = { ...fallback, ...notNeeded, results: 0, timing: [] }
+  if (later && !ranLater) {
+    unknown = { step: 'regions', text: '按这组阈值整图没有结果，业务搜图会接着做目标检测、区域搜索和菜谱识别；这次调用整图不设阈值，这几步没有跑，按这组阈值重新运行才能看到。' }
+  } else if (!items.length) {
+    if (!request.globalFallback) {
+      message = disabledMessage(later ? recipe : null)
+      fallbackStep = { ...fallbackStep, status: 'disabled' }
+    } else if (fallback.status === 'not_needed') {
+      unknown = { step: 'fallback', text: '整图和区域都没有达到阈值的结果，菜谱识别也没有识别出菜名，业务搜图会用现网 Global 兜底；这次调用没有走到兜底，Global 返回什么要按这组阈值重新运行才知道（Global 是付费服务）。' }
+    } else {
+      // The call came to the fallback as well, and what Global said does not depend on these thresholds
+      answer = trace.answer
+      fallbackStep = fallback
+    }
+  }
+  const shownItems = unknown ? [] : items
+  return {
+    trace: {
+      ...trace,
+      search: { ...search, fullScoreThreshold: thresholds.full, regionScoreThreshold: thresholds.region },
+      whole: { ...whole, results: wholeCards.length, candidates: wholeCandidates },
+      detection: { ...detection, used: later },
+      regionSearch: { ...regionSearch, used: later, results: merged.cards.length, regions: merged.regions },
+      recipe: { ...recipe, used: later },
+      fallback: fallbackStep,
+      answer: answer ?? {
+        items: shownItems,
+        traceId: trace.answer.traceId,
+        ...(trace.answer.scene ? { scene: trace.answer.scene } : {}),
+        source: shownItems.length === 0 ? 'empty' : shownItems.some(item => item.source === 'self') ? 'self' : shownItems[0].source,
+        fallback: fallbackStep.status === 'disabled' ? { status: 'disabled', error: null, detail: null } : notNeeded,
+        ...(message ? { message } : {}),
+      },
+    },
+    unknown,
+  }
 }

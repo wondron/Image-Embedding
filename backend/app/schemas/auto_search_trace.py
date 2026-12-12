@@ -1,8 +1,8 @@
 """模型工具 · 业务搜图的 wire（POST /api/tools/auto-search/file、/api/tools/auto-search/url）。
 
-请求和业务搜图（POST /api/search/auto/*，app.schemas.auto_search）一样，另外可以只为这一次换检测参数和
-菜谱阈值（AutoSearchTraceOverrides）。响应按业务搜图的步骤给出每一步用的参数和结果，answer 是业务搜图会
-返回的响应（app.api.services.auto_search_trace）。
+请求和业务搜图（POST /api/search/auto/*，app.schemas.auto_search）一样，另外可以只为这一次换整图搜索和
+区域搜索的相似度阈值、检测参数和菜谱阈值（AutoSearchTraceOverrides）。响应按业务搜图的步骤给出每一步用的
+参数和结果，answer 是业务搜图会返回的响应（app.api.services.auto_search_trace）。
 
 各步骤共用的三个字段（TraceStep）：status 和 reason 说明这一步跑了没有、为什么没跑成；used 说明业务搜图会不会
 用它的结果：整图有结果时业务搜图直接返回，后面几步在这里照样跑完，只是 used 为 false，结果不进 answer。
@@ -19,7 +19,15 @@ from app.schemas.auto_search import AutoSearchResponse, AutoSearchUrlRequest
 from app.schemas.tools import RecipeCandidate
 
 # 文件路由和 URL 路由共用的参数说明
-CAPTION_DOC = "只为这一次换检测的 caption（如 food . dish）；不传或空白时用 AUTO_SEARCH_REGION_CONFIG.caption"
+FULL_SCORE_THRESHOLD_DOC = (
+    "只为这一次换整图搜索的相似度阈值：0（不设阈值），或 0.30～1；"
+    "不传时用 AUTO_SEARCH_CONFIG.full_score_threshold。其他值返回 SEARCH_BAD_SCORE_THRESHOLD"
+)
+REGION_SCORE_THRESHOLD_DOC = (
+    "只为这一次换区域搜索的相似度阈值：0（不设阈值），或 0.30～1；"
+    "不传时用 AUTO_SEARCH_CONFIG.region_score_threshold。其他值返回 SEARCH_BAD_SCORE_THRESHOLD"
+)
+CAPTION_DOC ="只为这一次换检测的 caption（如 food . dish）；不传或空白时用 AUTO_SEARCH_REGION_CONFIG.caption"
 BOX_THRESHOLD_DOC = "只为这一次换检测框置信度阈值，0～1；不传时用 AUTO_SEARCH_REGION_CONFIG.box_threshold"
 TEXT_THRESHOLD_DOC = "只为这一次换文本匹配阈值，0～1；不传时用 AUTO_SEARCH_REGION_CONFIG.text_threshold"
 MAX_REGIONS_DOC = (
@@ -31,8 +39,14 @@ RECIPE_THRESHOLD_DOC = "只为这一次换菜谱阈值，0～1；不传时用 RE
 # -- 请求 ---------------------------------------------------------------------------------
 
 class AutoSearchTraceOverrides(BaseModel):
-    """只为这一次换掉的配置值，不传的用当前配置；业务搜图接口没有这几个参数。"""
+    """只为这一次换掉的配置值，不传的用当前配置；业务搜图接口没有这几个参数。
 
+    两个相似度阈值的取值范围由 app.api.services.auto_search_trace 检查（SEARCH_BAD_SCORE_THRESHOLD），
+    和 POST /api/search 的 score_threshold 一样，所以这里不写范围。
+    """
+
+    full_score_threshold: float | None = Field(default=None, description=FULL_SCORE_THRESHOLD_DOC)
+    region_score_threshold: float | None = Field(default=None, description=REGION_SCORE_THRESHOLD_DOC)
     caption: str | None = Field(default=None, description=CAPTION_DOC)
     box_threshold: float | None = Field(default=None, ge=0, le=1, description=BOX_THRESHOLD_DOC)
     text_threshold: float | None = Field(default=None, ge=0, le=1, description=TEXT_THRESHOLD_DOC)
@@ -77,7 +91,6 @@ class TraceRequest(AutoSearchTraceOverrides):
 
     scene: str | None
     top_k: int
-    score_threshold: float | None
     global_fallback: bool
 
 
@@ -91,12 +104,20 @@ class TraceEncoder(BaseModel):
 
 
 class TraceSearchParams(BaseModel):
-    """搜自建库实际用的参数：整图和每个检测框都一样。"""
+    """搜自建库实际用的参数：整图和每个检测框都一样，只有相似度阈值各用各的。"""
 
     scene: str = Field(description="按它过滤的场景 code")
     scene_name: str | None
     top_k: int
-    score_threshold: float = Field(description="生效的相似度阈值；0 = 不设阈值")
+    full_score_threshold: float = Field(description="整图搜索这一次用的相似度阈值；0 = 不设阈值")
+    region_score_threshold: float = Field(description="区域搜索（每个检测框）这一次用的相似度阈值；0 = 不设阈值")
+    configured_full_score_threshold: float | None = Field(
+        description="配置里的整图阈值（AUTO_SEARCH_CONFIG.full_score_threshold，没写时是默认值），业务搜图接口用的就是它；"
+        "这一节写错时为 null"
+    )
+    configured_region_score_threshold: float | None = Field(
+        description="配置里的区域阈值（AUTO_SEARCH_CONFIG.region_score_threshold），同上"
+    )
     model: str = Field(description="当前模型版本 name:version")
     collection: str = Field(description="查的 Qdrant collection")
     dim: int

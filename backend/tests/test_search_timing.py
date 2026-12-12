@@ -320,12 +320,13 @@ class TimingLineTests(unittest.TestCase):
         self.assertTrue(line.startswith("业务搜图(上传文件) | "), line)
         # 请求自己的几步；整图搜索的阶段在它自己那一行里
         self.assertEqual(steps(line), ["接收请求", "读取上传", "整图搜索", "总耗时"])
-        # 没有传 scene 和 score_threshold：不输出。machine_info 只在请求自己的两行里（还有进来时的那一行）
+        # 没有传 scene：不输出。machine_info 只在请求自己的两行里（还有进来时的那一行）。相似度阈值不是请求的
+        # 参数：整图那一行的「阈值=」是配置的（这里没有 AUTO_SEARCH_CONFIG，默认 0.8）
         self.assertTrue(line.endswith(" | 参数=top_k=5, global_fallback=False, machine_info=KQ-01"), line)
         self.assertEqual((record.name, record.levelno), ("autosearch", logging.INFO))
         whole = self.service_line("整图搜索完成").getMessage()
         self.assertEqual(steps(whole), ["embedding推理", "vector搜索", "后处理", "耗时"])
-        self.assertIn(" | 结果=1 | trace_id=", whole)
+        self.assertIn(" | 结果=1 | 阈值=0.8 | trace_id=", whole)
         # 请求那一行里的整图搜索就是它那一行的耗时
         self.assertEqual(seconds(line)["整图搜索"], seconds(whole)["耗时"])
         self.food.searchTool.detect.assert_not_called()
@@ -375,7 +376,7 @@ class TimingLineTests(unittest.TestCase):
         self.assertEqual(steps(line), ["接收请求", "图像下载", "整图搜索", "Global兜底", "总耗时"])
         self.assertTrue(line.endswith(" | 参数=image_url=https://x.example/a.png, top_k=10, global_fallback=True"), line)
         # 两个后处理各在各的那一行，不再加在一起
-        self.assertIn(" | 结果=0 | trace_id=", self.service_line("整图搜索完成").getMessage())
+        self.assertIn(" | 结果=0 | 阈值=0.8 | trace_id=", self.service_line("整图搜索完成").getMessage())
         fallback = self.service_line("Global兜底完成")
         self.assertEqual(steps(fallback.getMessage()), ["global搜索", "后处理", "耗时"])
         self.assertIn(" | 结果=1 | trace_id=", fallback.getMessage())

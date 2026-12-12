@@ -8,6 +8,7 @@ import {
 import { ManagementViews, type ManagementView } from './components/ManagementViews'
 import { EnumConfigPage } from './pages/enums'
 import { ToolsPage } from './pages/tools'
+import type { AutoToolStart } from './features/model-tools'
 import { CategoryConfigPage } from './pages/categories'
 import { ModelVersionsPage } from './pages/models'
 import { ConsistencyPage } from './pages/consistency'
@@ -67,13 +68,21 @@ const AUTO_TOP_K_RANGE: CountRange = { min: AUTO_TOP_K_MIN, max: AUTO_TOP_K_MAX,
 const BATCH_TARGET_NOTES: Readonly<Record<SearchTarget, string>> = {
   local: '批量 · 自建库：走多图搜索接口（POST /api/search/batch/files），每次请求 5 张，整批共用下面的场景和阈值。',
   global: '批量 · 现网 Global：逐张请求，每张按下面的返回数量取结果。',
-  auto: '批量 · 业务搜图：逐张请求，先用整图查自建库；整图没有结果时用检测到的区域查、识别菜名（服务端开启时），都没有结果时按下面的开关用现网 Global 兜底。',
+  auto: '批量 · 业务搜图：逐张请求，先用整图查自建库；整图没有结果时用检测到的区域查、识别菜名（服务端开启时），都没有结果时按下面的开关用现网 Global 兜底。整图和区域的相似度阈值由服务端配置。',
 }
+/** What 模型工具 opens with when a search sends its query there. */
+interface ToolsQuery {
+  file: File | null
+  link: string | null
+  /** 业务搜图's scene and top_k (「调阈值看效果」). */
+  auto: AutoToolStart | null
+}
+const NO_TOOLS_QUERY: ToolsQuery = { file: null, link: null, auto: null }
 
 const navigation = [
   { key: 'search' as const, name: '图搜图', icon: ScanLine, description: '全网发现，相似检索' },
   // GroundingDINO detection, segmentation, 业务搜图's 菜谱识别 and 业务搜图 itself step by step on one image (?view=tools&tool=gdino|segment|recipe|auto)
-  { key: 'tools' as const, name: '模型工具', icon: Wrench, description: '目标检测、图像分割、菜谱识别与业务搜图排查' },
+  { key: 'tools' as const, name: '模型工具', icon: Wrench, description: '目标检测、图像分割、菜谱识别，业务搜图排查与调阈值' },
   { key: 'library' as const, name: '图片数据', icon: Images, description: '管理你的食材图库' },
   { key: 'import' as const, name: '上传与导入', icon: UploadCloud, description: '整理图片，准备入库' },
   { key: 'tasks' as const, name: '入库任务', icon: Workflow, description: '任务进度与失败记录' },
@@ -213,8 +222,8 @@ export default function App() {
   const [activeQueryName, setActiveQueryName] = useState('')
   /** The query of the results shown: the file searched with, or the link (业务搜图's region boxes are drawn on it). */
   const [activeQueryImage, setActiveQueryImage] = useState<File | string | null>(null)
-  /** The image 模型工具 opens with, when a result sent its query there. */
-  const [toolsFile, setToolsFile] = useState<File | null>(null)
+  /** What 模型工具 opens with, when a search sent its query there. */
+  const [toolsQuery, setToolsQuery] = useState<ToolsQuery>(NO_TOOLS_QUERY)
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState('')
   const [url, setUrl] = useState('')
@@ -334,11 +343,11 @@ export default function App() {
     const timer = window.setTimeout(() => controller.abort('timeout'), 120000)
     try {
       const common = { file: mode === 'file' ? file! : undefined, url: mode === 'url' ? url.trim() : undefined, baseUrl: apiBase, signal: controller.signal }
-      const threshold = rejectOff ? 0 : clampScoreThreshold(scoreThreshold)
       const result = searchTarget === 'local'
-        ? await searchLocalImages({ ...common, scoreThreshold: threshold, scene })
+        ? await searchLocalImages({ ...common, scoreThreshold: rejectOff ? 0 : clampScoreThreshold(scoreThreshold), scene })
         : searchTarget === 'auto'
-          ? await searchAutoImages({ ...common, scoreThreshold: threshold, scene, topK: autoTopK, globalFallback })
+          // 业务搜图 takes no threshold: the whole image and the regions each use the server's (AUTO_SEARCH_CONFIG)
+          ? await searchAutoImages({ ...common, scene, topK: autoTopK, globalFallback })
           : await searchGlobalImages({ ...common, searchNum })
       if (activeRequest.current !== controller) return
       setResponse(result); setSearched(true); setElapsed((performance.now() - started) / 1000)
@@ -371,7 +380,7 @@ export default function App() {
   function navigate(next: View) {
     setView(next)
     setMobileNav(false)
-    setToolsFile(null)
+    setToolsQuery(NO_TOOLS_QUERY)
     try {
       const url = new URL(window.location.href)
       if (linkedViews[next]) url.searchParams.set('view', next)
@@ -397,12 +406,28 @@ export default function App() {
    * closest dishes and the threshold. A link query cannot be handed over: the tool opens empty.
    */
   function openRecipeTool() {
+    openTool('recipe', { ...NO_TOOLS_QUERY, file: activeQueryImage instanceof File ? activeQueryImage : null })
+  }
+  /**
+   * 「调阈值看效果」: 模型工具 · 业务搜图 with the query (the one being typed, or a batch's image whose
+   * results are shown), its scene and top_k. Run once, it tries other whole-image and region thresholds
+   * on what it found.
+   */
+  function openAutoTool() {
+    const query = queryKind === 'single' ? (mode === 'file' ? file : safeHttpUrl(url.trim())) : activeQueryImage
+    openTool('auto', {
+      file: query instanceof File ? query : null,
+      link: typeof query === 'string' ? query : null,
+      auto: { scene, topK: autoTopK },
+    })
+  }
+  function openTool(tool: 'recipe' | 'auto', query: ToolsQuery) {
     setDetail(null)
     navigate('tools')
-    setToolsFile(activeQueryImage instanceof File ? activeQueryImage : null)
+    setToolsQuery(query)
     try {
       const next = new URL(window.location.href)
-      next.searchParams.set('tool', 'recipe')
+      next.searchParams.set('tool', tool)
       window.history.replaceState(null, '', `${next.pathname}${next.search}${next.hash}`)
     } catch { /* the tools open on their default tool */ }
   }
@@ -509,6 +534,10 @@ export default function App() {
   const recipeToolButton = <button type="button" className="btn btn-secondary" onClick={openRecipeTool}>
     <ChefHat size={14} />{activeQueryImage instanceof File ? '在模型工具里看这张图的检测框和菜谱识别' : '打开模型工具 · 菜谱识别'}
   </button>
+  /** 业务搜图 found nothing: its query in 模型工具 · 业务搜图, to see what each step lacked and try other thresholds. */
+  const autoToolButton = <button type="button" className="btn btn-secondary" onClick={openAutoTool}>
+    <SlidersHorizontal size={14} />在模型工具里逐步排查、调阈值
+  </button>
   const selectable = visible.filter(hasImage)
   const allPageSelected = selectable.length > 0 && selectable.every(item => selected.has(item.id))
   const somePageSelected = selectable.some(item => selected.has(item.id))
@@ -523,12 +552,11 @@ export default function App() {
 
   /** A search is running (single or batch): its target and parameters stay as they are. */
   const controlsLocked = busy || batchRunning
-  const batchThreshold = rejectOff ? 0 : clampScoreThreshold(scoreThreshold)
   /** What a batch run searches with; the panel reads it when a run starts. */
   const batchRequest: BatchSearchRequest = searchTarget === 'local'
-    ? { target: 'local', scene, scoreThreshold: batchThreshold }
+    ? { target: 'local', scene, scoreThreshold: rejectOff ? 0 : clampScoreThreshold(scoreThreshold) }
     : searchTarget === 'auto'
-      ? { target: 'auto', scene, scoreThreshold: batchThreshold, topK: autoTopK, globalFallback }
+      ? { target: 'auto', scene, topK: autoTopK, globalFallback }
       : { target: 'global', searchNum }
   /** The target's parameters, shown once: under the query image (single) or above the queue (batch). */
   const searchControls = <div className="query-scene-score">
@@ -555,8 +583,19 @@ export default function App() {
         <input type="checkbox" checked={globalFallback} disabled={controlsLocked} onChange={event => setGlobalFallback(event.target.checked)} />
         自建库没有结果时，用现网 Global 兜底
       </label>
+      {/* 业务搜图 takes no threshold: AUTO_SEARCH_CONFIG has one for the whole image and one for the regions */}
+      <div className="auto-threshold-note" aria-label="相似度阈值">
+        <div className="score-threshold-header">
+          <SlidersHorizontal size={14} aria-hidden />
+          <span className="score-threshold-title">相似度阈值</span>
+          <span className="score-threshold-hint">服务端配置（AUTO_SEARCH_CONFIG）：整图和区域各一个，请求里不传</span>
+        </div>
+        <button type="button" className="text-button" title="打开「模型工具 · 业务搜图」：带上查询图、场景和返回数量，跑一遍后拖动整图、区域两个阈值看结果怎么变" onClick={openAutoTool}>
+          调阈值看效果
+        </button>
+      </div>
     </>}
-    <ScoreThresholdControl
+    {searchTarget !== 'auto' && <ScoreThresholdControl
       scoreThreshold={scoreThreshold}
       rejectOff={rejectOff}
       disabled={controlsLocked || searchTarget === 'global'}
@@ -572,7 +611,7 @@ export default function App() {
           setScoreThreshold(clampScoreThreshold(restore ?? scoreBeforeOff))
         }
       }}
-    />
+    />}
   </div>
 
   // Enum labels (GET /api/enums) for every page; loaded once the backend answers ping.
@@ -597,7 +636,7 @@ export default function App() {
     <div className="main-shell"><header className="topbar"><div className="topbar-left"><button className="icon-button mobile-menu" aria-label="展开导航" onClick={() => setMobileNav(true)}><Menu size={20} /></button><div className="topbar-title"><h1>{pageInfo.name}</h1><span>食材图像管理 / {pageInfo.description}</span></div></div><div className="topbar-actions"><button className="icon-button" title="使用说明" aria-label="使用说明" onClick={() => setHelpOpen(true)}><CircleHelp size={17} /></button><button className="icon-button" title="连接设置" aria-label="连接设置" disabled={batchRunning} onClick={() => { setApiDraft(apiBase); setSettingsOpen(true) }}><Settings2 size={17} /></button></div></header>
     <main className={view === 'search' ? 'search-page' : view === 'library' ? 'management-page library-page' : view === 'import' ? 'management-page import-page' : 'management-page'}>
       {view !== 'search' && view !== 'tools' && view !== 'enums' && view !== 'categories' && view !== 'scenes' && view !== 'models' && view !== 'consistency' && <ManagementViews view={view} onNavigate={navigate} apiBase={apiBase} />}
-      {view === 'tools' && <ToolsPage apiBase={apiBase} initialFile={toolsFile} />}
+      {view === 'tools' && <ToolsPage apiBase={apiBase} initialFile={toolsQuery.file} initialLink={toolsQuery.link} initialAuto={toolsQuery.auto} />}
       {view === 'enums' && <EnumConfigPage apiBase={apiBase} />}
       {view === 'models' && <ModelVersionsPage apiBase={apiBase} />}
       {view === 'consistency' && <ConsistencyPage apiBase={apiBase} onOpen={openFromCheck} />}
@@ -682,7 +721,7 @@ export default function App() {
                     libraryLikelyEmpty={response?.source === 'empty'}
                     onGoImport={() => navigate('import')}
                     // only 业务搜图 answers carry `fallback`: it detected regions and dishes that came to nothing
-                    action={response?.fallback ? recipeToolButton : undefined}
+                    action={response?.fallback ? <>{autoToolButton}{recipeToolButton}</> : undefined}
                   />)
               : resultLayout === 'list' ? <ResultTable items={visible} outputsHeating={response?.outputsHeating} edited={edited} imports={imports} onDetail={openDetail} onDownload={item => void saveImage(item)} downloading={downloading} selected={selected} onToggle={toggleSelected} />
               : <div className="result-grid">{visible.map(item => <article className={`result-card ${selected.has(item.id) ? 'result-selected' : ''}`} key={item.id}>
@@ -752,7 +791,7 @@ export default function App() {
     />}
     {downloadItems && <DownloadDialog items={downloadItems} apiBase={apiBase} onClose={() => setDownloadItems(null)} />}
     {settingsOpen && <Dialog title="搜索服务连接" onClose={() => setSettingsOpen(false)}><div className="settings-content"><p>连接现有的图像搜索服务。留空时使用当前站点的接口。</p><label htmlFor="api-base">服务地址</label><input className="input" id="api-base" type="url" placeholder="默认使用站点 /api" value={apiDraft} onChange={event => setApiDraft(event.target.value)} /><small>例如 http://127.0.0.1:8320，不包含 /api 路径。跨域连接需服务端允许访问。</small>{apiDraft.trim() && !safeHttpUrl(apiDraft.trim()) && <p className="inline-error">请输入 HTTP 或 HTTPS 地址。</p>}<div className="connection-info"><span className={`status-dot ${connection}`} />{connection === 'online' ? '接口可连接' : connection === 'checking' ? '正在检查连接…' : '当前未连接，请检查服务地址与后端运行状态'}<button className="text-button" onClick={() => void checkConnection()}>重新检查</button></div><div className="dialog-actions"><button className="btn btn-secondary" onClick={() => setSettingsOpen(false)}>取消</button><button className="btn btn-primary" disabled={Boolean(apiDraft.trim() && !safeHttpUrl(apiDraft.trim()))} onClick={saveSettings}><Check size={16} />保存连接</button></div></div></Dialog>}
-    {helpOpen && <Dialog title="开始使用食图" onClose={() => setHelpOpen(false)}><div className="help-content"><div><Search size={21} /><section><h3>以图搜图</h3><p>上传图片或输入可公开访问的图片直链，在自建库中检索。默认场景为「通用」（general）；可切换场景与拒识阈值后点「开始搜索」。切到「现网 Global」时可设置返回数量（1–20 条）。现网 Global 的结果（含业务搜图的 Global 兜底）可以直接存进自建库：卡片上的上传按钮或详情里的「入库并标注」先填类别、标签等标注再入库，勾选多张后「入库所选」用同一份标注一起入库；服务端先取原图，原图取不到时按缩略图从大到小依次尝试，统一存成 JPEG，来源默认记为「外部图搜」；入库后卡片标「已入库」，可在详情里继续编辑标注。「批量搜索」对队列里的每张图使用所选的搜索目标：自建库走多图搜索接口（一次请求多张，共用场景和阈值），改了目标、场景或阈值后可「全部重新搜索」。「业务搜图」走给业务方的接口：先用整图查自建库；整图没有达到阈值的结果时，用 GroundingDINO 在查询图里检测到的区域分别查自建库（结果卡标「自建 · 区域」，详情里能看到是哪个区域），服务端开启菜谱识别时同时识别这些区域里的菜名（作为一条标「菜谱识别」的结果卡排在后面，没有图片）；都没有结果时可用现网 Global 兜底（结果卡标「Global」），返回数量对自建库和 Global 都生效。想看一张图的每个检测框识别成了什么、阈值该设多少，用「模型工具 · 菜谱识别」；想看业务搜图的每一步用了什么参数、为什么有或没有结果，用「模型工具 · 业务搜图」。空库时请先去「上传与导入」入库（PG + S3），不以 FlyB 外搜兜底为完成标准。</p></section></div><div><ArrowDownToLine size={21} /><section><h3>查看与下载</h3><p>点击结果打开详情，勾选图片后可「批量下载」。一体机场景下结果会展示加热组与食物状态（缺字段显示「—」）。</p></section></div><div><FolderOpen size={21} /><section><h3>图库与入库</h3><p>图库按场景筛选（默认 general），缩略图使用 S3 https 地址。入库时可设置类别（取自「食材管理」的类别树）、标签、描述、食物标注、来源与许可；场景按所选类别的规则预览，和规则不同的勾选入库后写成人工纳入 / 排除。单张图片可单独标注。</p></section></div><div className="help-note">相似度仅在服务返回分数时展示；结果分别显示原始类别、场景标签和图片标签。场景标签未配置时显示「未映射」。</div></div></Dialog>}
+    {helpOpen && <Dialog title="开始使用食图" onClose={() => setHelpOpen(false)}><div className="help-content"><div><Search size={21} /><section><h3>以图搜图</h3><p>上传图片或输入可公开访问的图片直链，在自建库中检索。默认场景为「通用」（general）；可切换场景与拒识阈值后点「开始搜索」。切到「现网 Global」时可设置返回数量（1–20 条）。现网 Global 的结果（含业务搜图的 Global 兜底）可以直接存进自建库：卡片上的上传按钮或详情里的「入库并标注」先填类别、标签等标注再入库，勾选多张后「入库所选」用同一份标注一起入库；服务端先取原图，原图取不到时按缩略图从大到小依次尝试，统一存成 JPEG，来源默认记为「外部图搜」；入库后卡片标「已入库」，可在详情里继续编辑标注。「批量搜索」对队列里的每张图使用所选的搜索目标：自建库走多图搜索接口（一次请求多张，共用场景和阈值），改了目标、场景或阈值后可「全部重新搜索」。「业务搜图」走给业务方的接口：先用整图查自建库；整图没有达到阈值的结果时，用 GroundingDINO 在查询图里检测到的区域分别查自建库（结果卡标「自建 · 区域」，详情里能看到是哪个区域），服务端开启菜谱识别时同时识别这些区域里的菜名（作为一条标「菜谱识别」的结果卡排在后面，没有图片）；都没有结果时可用现网 Global 兜底（结果卡标「Global」），返回数量对自建库和 Global 都生效。业务搜图的相似度阈值不随请求传：整图和区域各用服务端配置（AUTO_SEARCH_CONFIG）里的一个。想看一张图的每个检测框识别成了什么、菜谱阈值该设多少，用「模型工具 · 菜谱识别」；想看业务搜图的每一步用了什么参数、为什么有或没有结果、换个整图或区域阈值结果怎么变，点「调阈值看效果」打开「模型工具 · 业务搜图」，跑一遍后拖动两个阈值就能看到，不用重新调用。空库时请先去「上传与导入」入库（PG + S3），不以 FlyB 外搜兜底为完成标准。</p></section></div><div><ArrowDownToLine size={21} /><section><h3>查看与下载</h3><p>点击结果打开详情，勾选图片后可「批量下载」。一体机场景下结果会展示加热组与食物状态（缺字段显示「—」）。</p></section></div><div><FolderOpen size={21} /><section><h3>图库与入库</h3><p>图库按场景筛选（默认 general），缩略图使用 S3 https 地址。入库时可设置类别（取自「食材管理」的类别树）、标签、描述、食物标注、来源与许可；场景按所选类别的规则预览，和规则不同的勾选入库后写成人工纳入 / 排除。单张图片可单独标注。</p></section></div><div className="help-note">相似度仅在服务返回分数时展示；结果分别显示原始类别、场景标签和图片标签。场景标签未配置时显示「未映射」。</div></div></Dialog>}
     {/* The one popup every page signals through notify() */}
     <StatusOverlay />
   </div></EnumCatalogProvider></SceneApiContext.Provider>

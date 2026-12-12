@@ -4,7 +4,7 @@
 > **仓**：`D:\01-code\Image-Embedding`  
 > **权威设计**：《图搜图数据结构设计 v0.1》（Nov 4, 2026 · @Dady）  
 > **本文件**：`docs/image-search-pg-v01-data-contract.md`  
-> **相对旧 SSOT**：取代 `docs/image-search-mvp-data-contract.md` 中 **MySQL 元数据 / 单 collection / path 唯一** 方向；`score_threshold` 合法域/显式 0/错误码**沿用 MVP**；`POST /api/search` 与 batch 缺省仍 0.55，业务搜图 auto-search 缺省另定为 0.8（2026-12-03）；**FlyB 空兜底本轮 OUT OF SCOPE**（M0 总裁已拍）。  
+> **相对旧 SSOT**：取代 `docs/image-search-mvp-data-contract.md` 中 **MySQL 元数据 / 单 collection / path 唯一** 方向；`score_threshold` 合法域/显式 0/错误码**沿用 MVP**；`POST /api/search` 与 batch 缺省仍 0.55；业务搜图 auto-search 不收阈值，整图、区域各用配置 `AUTO_SEARCH_CONFIG` 里的一个（缺省都是 0.8，2026-12-10）；**FlyB 空兜底本轮 OUT OF SCOPE**（M0 总裁已拍）。  
 > **编码**：UTF-8（无 BOM）
 >
 > **Global 接口命名更新（2026-11-13）**：现网 Global 规范入口为 `POST /api/search/global/file`（上传文件）和 `POST /api/search/global/url`（图片链接）；两者共用原有检索逻辑，参数和响应不变。前端使用新地址；旧 `/api/predict/searchImage_file`、`/api/predict/searchImage_url` 保留为兼容别名，不在 Swagger 中展示。下文带日期的历史变更记录保留当时名称。
@@ -20,7 +20,7 @@
 | A3 | **本轮不做数据迁移脚本** | MySQL→PG **OUT OF SCOPE**（无 M7 交付）；附录 M 仅作历史字段对照参考，**不**作为迁移工单 |
 | A4 | **FlyB 本轮不工作** | 空结果兜底工作流 / 接口编排 **OUT OF SCOPE**；`POST /api/search` 自建空 → `source=empty`，**不**调 FlyB；旧 predict/FlyB 路径是否物理删除另刀，本契约不编排 |
 | A5 | **场景 code 以 v0.1 为准** | 初始：`general` / `oven` / `range_hood` / `us_diet` / `cn_diet` / `jp_diet`。MVP 的 `normal`→应对 `general`，`device`→应对 `oven`（产品映射；实现另刀） |
-| A6 | **检索拒识数字沿用 MVP（auto-search 缺省另定）** | 合法域/显式 `0`/错误码沿用 MVP：`{0}∪[0.30,1]`、显式 `0` 关拒识、越界 `SEARCH_BAD_SCORE_THRESHOLD`。`POST /api/search` 与 `/api/search/batch/*` 缺省仍 **0.55**；业务搜图 `POST /api/search/auto/*` 缺省为 **0.8**（2026-12-03 总裁拍板，见 §6.6.1） |
+| A6 | **检索拒识数字沿用 MVP（auto-search 改为配置）** | 合法域/显式 `0`/错误码沿用 MVP：`{0}∪[0.30,1]`、显式 `0` 关拒识、越界 `SEARCH_BAD_SCORE_THRESHOLD`。`POST /api/search` 与 `/api/search/batch/*` 缺省仍 **0.55**；业务搜图 `POST /api/search/auto/*` 不收阈值（2026-12-10 起），整图、区域各用 `AUTO_SEARCH_CONFIG` 里的一个，缺省都是 **0.8**（2026-12-03 总裁拍板的 0.8），合法域同上，见 §6.6.1 |
 
 ---
 
@@ -451,8 +451,8 @@ CREATE EXTENSION IF NOT EXISTS ltree;
 |---|---|---|
 | **Index** `POST /api/index` | 本地 path 入库、scenes JSON、BIGINT id | 收字节或可拉 URL → 算 sha256/uuid → 写 S3 → 写 `images` → embed → upsert **current** collection；场景经规则/`image_scenes`；**无 path**。**2026-11-11**：multipart / JSON 另可传 `label_status`（`auto`/`verified`，要有类别）、`source_type`、`license`（取值见 `/api/enums`，不传为 `user_upload` / `unknown`）；`indexed[].created` 为 `false` 表示相同图片此前已入库、沿用首次的标注 |
 | **Search** `POST /api/search` | `scene` 默认 `normal`；拒识；仅 normal 空→FlyB | `scene` 改为默认 **`general`**（A5）；按 payload `scenes` 过滤；场景标签投票；`outputs_heating` 附加字段；**`score_threshold` 沿用 MVP（A6）**；自建空 → **`source=empty`**；**FlyB 编排 OUT OF SCOPE（A4 / M0）** |
-| **业务搜图** `POST /api/search/auto/file`、`POST /api/search/auto/url`（**2026-11-13 新增**） | 无 | 给业务方的统一入口：自建库优先，自建库没有达到阈值的结果且请求 `global_fallback=true` 时用现网 Global 兜底；`top_k`（1–20）对两个通道都生效；结果卡同 §6.1.1，`source` 为 `self` / `global` / `empty`，`fallback.status` 说明兜底情况；Global 失败不让请求失败。原 `/api/search`、`/api/search/global/*` 不变。**2026-11-16**：配置 `RECIPE_DETECT_CONFIG.enabled` 开启时并行调用菜谱识别，菜名作为一条 `source=recipe` 的结果卡并入 `items`，`source` 增加 `recipe`，每条结果卡带自己的 `source`。**同日响应格式调整**：顶层不再有 `source`、`outputs_heating`，来源只在每条结果卡的 `source`（`self` / `recipe` / `global`）上，自建库结果卡的 `details.outputs_heating` 说明是否带加热信息。**2026-11-19**：先用整图查自建库，有结果直接返回（不再附菜谱识别的结果卡）；同时启动区域搜索（GroundingDINO 检测 → 按框裁剪 → 逐个区域查自建库，`AUTO_SEARCH_REGION_CONFIG`），整图没有结果时返回区域搜索的结果和菜谱识别的结果卡。见 §6.6 |
-| **业务搜图排查** `POST /api/tools/auto-search/file`、`POST /api/tools/auto-search/url`（**2026-12-02 新增**） | 无 | 给算法和开发用，不给业务方：按业务搜图跑一次，返回每一步用的参数和结果（没过阈值的图、没用上的检测框和原因），`answer` 和业务搜图的响应一样；可以只为这一次换检测参数和菜谱阈值。只读。前端「模型工具 · 业务搜图」。见 §6.6.9 |
+| **业务搜图** `POST /api/search/auto/file`、`POST /api/search/auto/url`（**2026-11-13 新增**） | 无 | 给业务方的统一入口：自建库优先，自建库没有达到阈值的结果且请求 `global_fallback=true` 时用现网 Global 兜底；`top_k`（1–20）对两个通道都生效；结果卡同 §6.1.1，`source` 为 `self` / `global` / `empty`，`fallback.status` 说明兜底情况；Global 失败不让请求失败。原 `/api/search`、`/api/search/global/*` 不变。**2026-11-16**：配置 `RECIPE_DETECT_CONFIG.enabled` 开启时并行调用菜谱识别，菜名作为一条 `source=recipe` 的结果卡并入 `items`，`source` 增加 `recipe`，每条结果卡带自己的 `source`。**同日响应格式调整**：顶层不再有 `source`、`outputs_heating`，来源只在每条结果卡的 `source`（`self` / `recipe` / `global`）上，自建库结果卡的 `details.outputs_heating` 说明是否带加热信息。**2026-11-19**：先用整图查自建库，有结果直接返回（不再附菜谱识别的结果卡）；同时启动区域搜索（GroundingDINO 检测 → 按框裁剪 → 逐个区域查自建库，`AUTO_SEARCH_REGION_CONFIG`），整图没有结果时返回区域搜索的结果和菜谱识别的结果卡。**2026-12-10**：请求不再带 `score_threshold`（`/url` 再传返回 422），整图和区域搜索各用 `AUTO_SEARCH_CONFIG` 里的一个阈值（缺省都是 0.8）；自建库结果卡的 `details.match` 标明是整图（`full`）还是区域（`region`）搜到的。见 §6.6 |
+| **业务搜图排查** `POST /api/tools/auto-search/file`、`POST /api/tools/auto-search/url`（**2026-12-02 新增**） | 无 | 给算法和开发用，不给业务方：按业务搜图跑一次，返回每一步用的参数和结果（没过阈值的图、没用上的检测框和原因），`answer` 和业务搜图的响应一样；可以只为这一次换整图、区域两个相似度阈值和检测参数、菜谱阈值。只读。前端「模型工具 · 业务搜图」，跑完可以拖动两个相似度阈值直接看结果怎么变。见 §6.6.9 |
 | **按地址入库** `POST /api/index/url`（**2026-11-27 新增**） | 无 | 现网搜索结果直接入库：同一张图的地址（原图在前，缩略图从大到小）按顺序下载，第一张取到的默认存成 JPEG 再普通入库，`source_type` 默认 `external`；都取不到时 `INDEX_SOURCE_UNAVAILABLE` 502。见 §6.10 |
 | **多图搜索** `POST /api/search/batch/files`、`POST /api/search/batch/urls`（**2026-11-15 新增**） | 无 | 一次请求 1–30 张查询图，每张各自查自建库（服务端同时处理最多 5 张），整批共用 `scene`、`top_k`（1–50）、`score_threshold`；`results[]` 每张图一项（顺序同请求）：`ok=true` 时是它的结果卡（同 `POST /api/search`），`ok=false` 时是这张图的错误码和说明，不影响其他图片；共用参数不合法、或所有图片都因同一个服务故障失败时整个请求失败。不调用 Global。见 §6.7 |
 | **配置导入** `POST /api/categories/import`、`POST /api/scenes/import`（**2026-11-15 新增**） | 无 | 上传类别树 / 场景配置文件（页面下载的 JSON，或 `GET /api/categories`、`GET /api/scenes` 的响应体，可编辑、可只留要改的部分）：按编码 upsert，逐项走现有管理用例；`dry_run` 默认 `true` 只预览，`false` 才写入；类别不移动、不改编码、不删除；场景 `prune=true` 时删除文件里没列出的规则和场景类别，场景本身不删；响应是逐项报告（`summary` + `rows` + `not_in_file`）。见 §6.8 |
@@ -943,11 +943,11 @@ PATCH 字段（不传 = 不变）：
 
 ## 6.6 业务搜图：自建库优先，Global 兜底（2026-11-13 · 本地实现，未测试）
 
-给业务方（设备、业务后台）的一个搜图入口：先查自建库；自建库没有达到阈值的结果、且请求开启了兜底时，再用现网 Global 搜图，返回最终结果。**2026-11-16 起**：配置开启时，和自建库搜索并行调用菜谱识别，识别出的菜名作为一条结果卡和自建库结果合并返回；合并后没有结果才走兜底（§6.6.2、§6.6.6）。**2026-11-19 起**：先用整图查自建库，有结果就直接返回；同时启动的区域搜索（GroundingDINO 在查询图里检测目标，按检测框裁出区域逐个查自建库，§6.6.7）和菜谱识别，只在整图没有结果时使用（§6.6.2）。**2026-11-22 起**：菜谱识别不再调用外部接口，改用本服务加载的菜谱识别模型：用区域搜索同一次 GroundingDINO 检测的框（一个请求只检测一次），逐个裁出来识别，和底库菜品的相似度高于 `RECIPE_DETECT_CONFIG.threshold` 的菜名作为那一条结果卡（§6.6.6）。原有 `POST /api/search`（只查自建库，`source` 只有 `self` / `empty`）和 `POST /api/search/global/file`、`/url` 不变。
+给业务方（设备、业务后台）的一个搜图入口：先查自建库；自建库没有达到阈值的结果、且请求开启了兜底时，再用现网 Global 搜图，返回最终结果。**2026-11-16 起**：配置开启时，和自建库搜索并行调用菜谱识别，识别出的菜名作为一条结果卡和自建库结果合并返回；合并后没有结果才走兜底（§6.6.2、§6.6.6）。**2026-11-19 起**：先用整图查自建库，有结果就直接返回；同时启动的区域搜索（GroundingDINO 在查询图里检测目标，按检测框裁出区域逐个查自建库，§6.6.7）和菜谱识别，只在整图没有结果时使用（§6.6.2）。**2026-11-22 起**：菜谱识别不再调用外部接口，改用本服务加载的菜谱识别模型：用区域搜索同一次 GroundingDINO 检测的框（一个请求只检测一次），逐个裁出来识别，和底库菜品的相似度高于 `RECIPE_DETECT_CONFIG.threshold` 的菜名作为那一条结果卡（§6.6.6）。**2026-12-10 起**：请求里不再有相似度阈值，整图搜索和区域搜索各用配置 `AUTO_SEARCH_CONFIG` 里的一个（§6.6.1）。原有 `POST /api/search`（只查自建库，`source` 只有 `self` / `empty`）和 `POST /api/search/global/file`、`/url` 不变。
 
 **响应格式调整（2026-11-16，破坏性）**：响应顶层不再有 `source` 和 `outputs_heating`。一次响应里可以同时有自建库和菜谱识别的结果，所以来源只写在每条结果卡上（`source`，放在结果卡的第一个字段）；是否带加热信息只和自建库的结果有关，写在自建库结果卡的 `details.outputs_heating` 里。没有结果时 `items` 为 `[]`，原因看 `fallback.status` 和 `message`。原来读顶层 `source` / `outputs_heating` 的调用方要改成读结果卡（§6.6.3）。
 
-代码：路由 `backend/app/api/v1/auto_search.py`，编排 `backend/app/api/services/auto_search.py`，wire `backend/app/schemas/auto_search.py`。两个通道都走现有链路：自建库同 `POST /api/search` 的用例，Global 同 `POST /api/search/global/*`（`FLAB_CONFIG`，相似度过滤按 `GLOBAL_FILTER`）。查询图只读一次（上传或下载），各通道共用。区域搜索和两步共用的目标检测在 `backend/app/api/services/region_search.py`（检测器 `backend/app/clients/ground_dino.py`，模型配置 `GROUNDINGDINO_CONFIG`），配置段 `AUTO_SEARCH_REGION_CONFIG`（`backend/app/core/config/settings.py` 的 `AutoSearchRegionSettings`）。菜谱识别在 `backend/app/api/services/recipe_detect.py`（模型 `backend/app/clients/recipe_classifier.py`，权重和底库在 `backend/config/model/recipe/`），配置段 `RECIPE_DETECT_CONFIG`（`RecipeDetectSettings`）。
+代码：路由 `backend/app/api/v1/auto_search.py`，编排 `backend/app/api/services/auto_search.py`，wire `backend/app/schemas/auto_search.py`。两个通道都走现有链路：自建库同 `POST /api/search` 的用例，Global 同 `POST /api/search/global/*`（`FLAB_CONFIG`，相似度过滤按 `GLOBAL_FILTER`）。查询图只读一次（上传或下载），各通道共用。区域搜索和两步共用的目标检测在 `backend/app/api/services/region_search.py`（检测器 `backend/app/clients/ground_dino.py`，模型配置 `GROUNDINGDINO_CONFIG`），配置段 `AUTO_SEARCH_REGION_CONFIG`（`backend/app/core/config/settings.py` 的 `AutoSearchRegionSettings`）。两个相似度阈值在配置段 `AUTO_SEARCH_CONFIG`（同一文件的 `AutoSearchSettings`）。菜谱识别在 `backend/app/api/services/recipe_detect.py`（模型 `backend/app/clients/recipe_classifier.py`，权重和底库在 `backend/config/model/recipe/`），配置段 `RECIPE_DETECT_CONFIG`（`RecipeDetectSettings`）。
 
 ### 6.6.1 请求
 
@@ -961,16 +961,26 @@ PATCH 字段（不传 = 不变）：
 | `file` / `image_url` | 文件 / `string` | 必填 | 查询图片，最大 15 MB。`image_url` 由服务端下载，只允许公网 http(s)，规则同其他按 URL 搜图的接口 |
 | `scene` | `string` | `general` | 检测场景 code（`GET /api/scenes`），如 `oven`（一体机）、`range_hood`（抽油烟机）。只作用于自建库：按场景过滤，场景类别名和加热信息也按它；未知或停用的场景返回 `SEARCH_UNKNOWN_SCENE` 422。Global 不分场景 |
 | `top_k` | `integer` | `10` | 最多返回多少条，1–20。自建库：相似度达到阈值的前 `top_k` 条（区域搜索时每个检测框各取前 `top_k` 条，合并后再取前 `top_k` 条）；Global：向上游要 `top_k` 条（即 Global 接口的 `search_num`）。上限 20 是 Global 的上限。菜谱识别的那一条结果卡不占这个数量 |
-| `score_threshold` | `number` | **0.8** | 自建库的相似度阈值，**整图和区域搜索共用同一参数**（省略 / `null` 时两步都按 **0.8**）。合法域与显式 `0` 语义同 `POST /api/search`（§3.2.1 / A6）：`0` 表示不设阈值（整图总是有结果，不做区域搜索，也不会走兜底），其余 0.30–1，超出返回 `SEARCH_BAD_SCORE_THRESHOLD` 422。**与 `POST /api/search`、`/api/search/batch/*` 缺省 0.55 不同**（2026-12-03 总裁拍板） |
 | `global_fallback` | `boolean` | `false` | 整图和区域搜索都没有结果、菜谱识别（开启时）也没有识别到菜名时，是否用 Global 兜底。Global 是外部付费服务，没命中的请求会多花几秒：上游超时 `FLAB_CONFIG.Timeout`，开了 `GLOBAL_FILTER.switch` 还要下载候选图做比对 |
 | `trace_id` | `string` | 服务端生成 | 1–64 位字母、数字或 `. _ : -`，原样回在响应体 `trace_id` 和响应头 `X-Trace-Id`；不传或不合规时由服务端生成。也可以用请求头 `X-Trace-Id` 传；参数校验失败（422）的响应只认请求头 |
 | `machine_info` | `string` | — | 调用方设备信息（如设备型号），只写日志，最长 128 个字符 |
 
+**相似度阈值不在请求里（2026-12-10 起，破坏性）**：整图搜索和区域搜索各用配置段 `AUTO_SEARCH_CONFIG` 里的一个阈值，调用方不传也改不了。`/url` 再传 `score_threshold` 按未知字段返回 `VALIDATION_ERROR` 422；`/file` 的多余表单字段被忽略。原来整图和区域共用请求里的 `score_threshold`（缺省 0.8）。配置段（Nacos / 本地 YAML，**每次请求都读**，Nacos 改了下一次请求起生效，不用重启）：
+
+| `AUTO_SEARCH_CONFIG` | 默认 | 说明 |
+|---|---|---|
+| `full_score_threshold` | `0.8` | 整图搜索的相似度阈值：取相似度 ≥ 它的前 `top_k` 条。`0` 表示不设阈值：只要场景里有图整图就有结果，所以不做目标检测、区域搜索和菜谱识别，也不会走兜底 |
+| `region_score_threshold` | `0.8` | 区域搜索的相似度阈值：每个检测框的裁剪图取相似度 ≥ 它的前 `top_k` 条，再合并（§6.6.7）。`0` 表示不设阈值 |
+
+两项的合法域同 `POST /api/search` 的 `score_threshold`（§3.2.1 / A6）：`0`，或 0.30–1。没有这一节或缺某一项时用默认值 0.8（2026-12-03 总裁拍板的缺省）。**写错**（不是数字、是布尔值、越界）时：不影响启动，写一条 error 日志，业务搜图返回 `NOT_READY` 503，`detail` 指出是哪一项；Nacos 推来的配置里这一节写错时，这次更新整体不生效（仍用上一份配置）。启动时写一行 `业务搜图阈值 | 整图=0.8 | 区域=0.8（0 为不设阈值）`，Nacos 改了这一节时写 `业务搜图阈值已更新，下一次请求起生效 | …`；整图和区域搜索那两行日志带 `阈值=`（§6.6.8）。
+
+调阈值：前端「模型工具 · 业务搜图」（§6.6.9）跑一遍后拖动两个阈值，按这次搜到的候选在浏览器里重算每一步和返回的结果，调好再改 Nacos。
+
 ### 6.6.2 流程
 
 1. **同时启动**：整图搜索；目标检测（GroundingDINO，参数见 `AUTO_SEARCH_REGION_CONFIG`，下面两步有一个开着才做，**一个请求只检测一次**），检测完后它的框交给区域搜索（`AUTO_SEARCH_REGION_CONFIG.enabled=true` 时，§6.6.7）和菜谱识别（`RECIPE_DETECT_CONFIG.enabled=true` 时，§6.6.6），两步同时进行。
-2. 整图搜索：按 `scene` 过滤，取相似度 ≥ 阈值的前 `top_k` 条。**有结果就直接返回**（每条 `source=self`，按相似度从高到低，`fallback.status=not_needed`），不等另外两步，它们和目标检测被取消：这时 `items` 里没有区域搜索的结果，也没有菜谱识别的结果卡。
-3. 整图没有结果：等区域搜索和菜谱识别结束后合并。区域搜索的结果在前（每条 `source=self`，按相似度从高到低，最多 `top_k` 条，`details.region` 标明来自哪个检测框），菜谱识别的一条排在最后，不占 `top_k`。菜谱识别的结果卡：`source=recipe`，`tags` 为菜名用「、」连接，`description` 为 `""`，`original_url`、`similarity` 为 `null`，`details` 为 `{}`。两者有一个有结果就返回（`fallback.status=not_needed`）：`items` 可以只有区域搜索的结果、只有菜谱识别的一条，或两种都有。
+2. 整图搜索：按 `scene` 过滤，取相似度 ≥ 整图阈值（`full_score_threshold`）的前 `top_k` 条。**有结果就直接返回**（每条 `source=self`，按相似度从高到低，`fallback.status=not_needed`），不等另外两步，它们和目标检测被取消：这时 `items` 里没有区域搜索的结果，也没有菜谱识别的结果卡。
+3. 整图没有结果：等区域搜索和菜谱识别结束后合并。区域搜索的结果在前（每条 `source=self`，每个框按区域阈值 `region_score_threshold` 取，合并后按相似度从高到低，最多 `top_k` 条，`details.region` 标明来自哪个检测框），菜谱识别的一条排在最后，不占 `top_k`。菜谱识别的结果卡：`source=recipe`，`tags` 为菜名用「、」连接，`description` 为 `""`，`original_url`、`similarity` 为 `null`，`details` 为 `{}`。两者有一个有结果就返回（`fallback.status=not_needed`）：`items` 可以只有区域搜索的结果、只有菜谱识别的一条，或两种都有。
 4. 合并后没有结果：`global_fallback=false` → `items` 为 `[]`（`fallback.status=disabled`）；`true` → 用同一张图查 Global，有结果 → `items` 是 Global 的结果卡（每条 `source=global`，`fallback.status=hit`），没有 → `items` 为 `[]`（`fallback.status=empty`）。
 5. 只有「整图搜索成功但没有结果、区域搜索也没有结果、菜谱识别也没有识别到菜名」才兜底。整图搜索出错（未知场景、图片无法解码、检索服务未就绪、向量库 / 数据库失败）按统一错误格式返回，不走 Global，还在进行的区域搜索和菜谱识别会被取消。Global 兜底失败不让请求失败：返回空结果，`fallback.status=failed` 并给出错误码，调用方能区分「没找到」和「兜底没跑成」。
 6. 区域搜索失败（检测出错、检测器未就绪、配置有误、区域检索出错）和菜谱识别失败（检测出错、模型推理出错、配置有误）也不让请求失败：按没有结果处理，原因写日志（§6.6.6、§6.6.7）。检测出错时两步都失败。菜谱识别失败且最终没有结果时，`message` 里会写「菜谱识别失败」；检测器或菜谱识别模型未就绪、这一步没有运行时写「菜谱识别没有运行」。
@@ -994,7 +1004,7 @@ PATCH 字段（不传 = 不变）：
 |---|---|---|
 | `source` | `"self" \| "recipe" \| "global"` | 这条结果卡来自哪里，总是出现：`self` 自建库；`recipe` 菜谱识别；`global` 现网 Global（兜底） |
 | `tags` / `description` / `original_url` / `similarity` | — | 结果卡的四个公共字段（§6.1.1），各通道同形。`source=recipe`：`tags` 为识别出的菜名（「、」连接），`description` 为 `""`，`original_url`、`similarity` 为 `null` |
-| `details` | `object` | 其余字段，内容按来源。`source=self`：同 `POST /api/search` 的 `details`（`id`、`category_id`、`category`、`scenes`、`label_status`、`images[]`、`scene_label` 等），**另有 `outputs_heating`**（`boolean`，排在最后）：这条结果是否带加热信息，按场景配置；为 `true` 时 `details` 里另有六个食物字段和 `heating_group`。区域搜索的结果另有 `region`（排在 `outputs_heating` 之前）：`{"label": 检测到的类别, "score": 检测置信度, "box": [x1, y1, x2, y2]}`，`box` 是查询图上的像素坐标；整图搜索的结果没有 `region`。`source=global`：同 Global 搜图（`rank`、`page_url`、`site`、`images[]`、`document_info`），没有 `outputs_heating`。`source=recipe`：`{}` |
+| `details` | `object` | 其余字段，内容按来源。`source=self`：同 `POST /api/search` 的 `details`（`id`、`category_id`、`category`、`scenes`、`label_status`、`images[]`、`scene_label` 等），**另有 `outputs_heating`**（`boolean`，排在最后）：这条结果是否带加热信息，按场景配置；为 `true` 时 `details` 里另有六个食物字段和 `heating_group`。区域搜索的结果另有 `region`（排在 `outputs_heating` 之前）：`{"label": 检测到的类别, "score": 检测置信度, "box": [x1, y1, x2, y2]}`，`box` 是查询图上的像素坐标；整图搜索的结果没有 `region`。**2026-12-10 起**另有 `match`（排在 `region` 之后、`outputs_heating` 之前）：`"full"` 整图搜到的，`"region"` 区域搜到的。`scenes` 是这张库图所属的场景（同 `POST /api/search`），和是整图还是区域搜到的无关，两种结果里含义一样；要区分来源看 `match`。`source=global`：同 Global 搜图（`rank`、`page_url`、`site`、`images[]`、`document_info`），没有 `outputs_heating`。`source=recipe`：`{}` |
 
 | `fallback.status` | `items` | 含义 |
 |---|---|---|
@@ -1032,7 +1042,7 @@ curl -X POST "http://<host>:8320/api/search/auto/file" \
             "details": {"id": "0cf457e2-4a47-9f02-fd4d-34540389f720", "category_id": 12, "category": "牛排", "scenes": ["general", "oven"],
                         "label_status": "verified", "images": [{"image_url": "https://cdn.example.com/original/0c/0cf457e2.jpg", "thumbnail_url": "https://cdn.example.com/thumb/0c/0cf457e2.webp", "width": 640, "height": 480}],
                         "food_state": "raw", "food_processing": null, "food_count": null, "total_mass_g": null, "water_mass_g": null, "main_ingredient_mass_g": null,
-                        "heating_group": {"id": 2, "code": "grill", "name": "烤"}, "outputs_heating": true}}],
+                        "heating_group": {"id": 2, "code": "grill", "name": "烤"}, "match": "full", "outputs_heating": true}}],
  "fallback": {"status": "not_needed"}}
 ```
 
@@ -1051,7 +1061,7 @@ curl -X POST "http://<host>:8320/api/search/auto/file" \
  "items": [{"source": "self", "tags": "麻辣小龙虾", "description": "", "original_url": "https://cdn.example.com/original/70/703a8e41.jpg", "similarity": 0.81,
             "details": {"id": "703a8e41-a86f-2d7e-1a59-ef25e308ac55", "category_id": 640, "category": "炖煮类", "scenes": ["general"],
                         "label_status": "auto", "images": [{"image_url": "https://cdn.example.com/original/70/703a8e41.jpg", "thumbnail_url": "https://cdn.example.com/thumb/70/703a8e41.webp", "width": 4032, "height": 3024}],
-                        "scene_label": null, "region": {"label": "food", "score": 0.7381, "box": [72, 105, 1158, 717]}, "outputs_heating": false}},
+                        "scene_label": null, "region": {"label": "food", "score": 0.7381, "box": [72, 105, 1158, 717]}, "match": "region", "outputs_heating": false}},
            {"source": "recipe", "tags": "麻辣小龙虾", "description": "", "original_url": null, "similarity": null, "details": {}}],
  "fallback": {"status": "not_needed"}}
 ```
@@ -1119,10 +1129,10 @@ curl -X POST "http://<host>:8320/api/search/auto/file" \
 
 1. 解码查询图（和 embedding 模型一样用 OpenCV），按上面的参数检测一次（同类别的框按 `GROUNDINGDINO_CONFIG.nms_threshold` 去重），再去掉容器框：装着至少 `container_min_children`（默认 2）个更小的框、这些小框又盖住它至少 `container_min_coverage`（默认 0.5）的大框，即把一堆、一盘目标框在一起的框，留下里面的小框（2026-11-20）。
 2. 检测框换成查询图上的像素坐标并裁到图内；任一边不到 16 像素的丢掉；按置信度从高到低取前 `max_regions` 个，裁出来（区域搜索开着时再编码成 JPEG；菜谱识别直接用裁出来的像素）。
-3. 每个区域按请求的 `scene`、`top_k`、`score_threshold` 查自建库，并发方式同多图搜索（§6.7，同时最多 5 个）。一个区域查询失败不影响其他区域。
+3. 每个区域按请求的 `scene`、`top_k` 和区域阈值（`AUTO_SEARCH_CONFIG.region_score_threshold`，§6.6.1）查自建库，并发方式同多图搜索（§6.7，同时最多 5 个）。一个区域查询失败不影响其他区域。
 4. 合并：同一张库图只留相似度最高的那条，按相似度从高到低取前 `top_k` 条；每条的 `details.region` 写明是哪个检测框找到的。
 
-不做区域搜索的情况：`score_threshold=0`（整图总有结果）；配置关闭；配置有误（写一条 warning 日志）；GroundingDINO 未就绪（写一条 info 日志）。整图有结果时区域搜索被取消，结果不用，也不写它那一行日志（整图那一行用「已取消=区域搜索」说明）；已经在 GPU 上跑的那次检测或 embedding 会跑完，结果丢弃。
+不做区域搜索的情况：`AUTO_SEARCH_CONFIG.full_score_threshold=0`（整图总有结果）；配置关闭；配置有误（写一条 warning 日志）；GroundingDINO 未就绪（写一条 info 日志）。整图有结果时区域搜索被取消，结果不用，也不写它那一行日志（整图那一行用「已取消=区域搜索」说明）；已经在 GPU 上跑的那次检测或 embedding 会跑完，结果丢弃。
 
 排队：GroundingDINO 一次只处理一张图，每个请求都会启动检测（区域搜索或菜谱识别开着时），所以各请求排队使用它。整图已经命中的请求如果还在排队，就直接退出，不占用模型；正在跑的那次检测跑完，才轮到下一个。这样整图命中的请求最多让一次检测白跑，不会让后面没命中的请求排在一串白跑的检测后面。模拟（每次检测 0.4 秒，先同时来 10 个整图命中的请求，再来 1 个没命中的）：检测从 11 次降到 2 次，没命中的请求从 4.36 秒降到 0.78 秒。
 
@@ -1141,8 +1151,8 @@ curl -X POST "http://<host>:8320/api/search/auto/file" \
 「区域检索明细（各框累计）」是各区域的 embedding推理 / vector搜索 / 后处理 分别加在一起的时间；区域同时检索，所以加起来可能超过「区域检索」。失败的那一步记为「…失败」（区域检索：每个区域都失败了），原因在「错误=」里。有区域查询失败时带「失败=」并用 warning 级别：
 
 ```text
-区域搜索完成 | 排队 0.000s | 图像解码 0.006s | 目标检测 0.431s | 区域裁剪 0.004s | 区域检索 0.072s | 耗时 0.515s | 检测框=2 | 结果=3 | 区域检索明细（各框累计）=embedding推理 0.061s, vector搜索 0.012s, 后处理 0.004s | trace_id=biz-20261119-0001
-区域搜索完成 | 排队 0.000s | 图像解码 0.006s | 目标检测 0.428s | 区域裁剪 0.004s | 区域检索 0.090s | 耗时 0.530s | 检测框=2 | 结果=1 | 失败=1 | 区域检索明细（各框累计）=embedding推理 0.031s, vector搜索 0.006s, 后处理 0.002s, embedding推理失败 0.001s | trace_id=biz-20261119-0002
+区域搜索完成 | 排队 0.000s | 图像解码 0.006s | 目标检测 0.431s | 区域裁剪 0.004s | 区域检索 0.072s | 耗时 0.515s | 检测框=2 | 结果=3 | 阈值=0.8 | 区域检索明细（各框累计）=embedding推理 0.061s, vector搜索 0.012s, 后处理 0.004s | trace_id=biz-20261119-0001
+区域搜索完成 | 排队 0.000s | 图像解码 0.006s | 目标检测 0.428s | 区域裁剪 0.004s | 区域检索 0.090s | 耗时 0.530s | 检测框=2 | 结果=1 | 阈值=0.8 | 失败=1 | 区域检索明细（各框累计）=embedding推理 0.031s, vector搜索 0.006s, 后处理 0.002s, embedding推理失败 0.001s | trace_id=biz-20261119-0002
 区域搜索失败 | 排队 0.000s | 图像解码 0.006s | 目标检测失败 0.112s | 耗时 0.120s | 错误=RuntimeError: ... | trace_id=biz-20261119-0003
 区域搜索已跳过：GroundingDINO 未就绪：GroundingDINO is disabled or not initialized | trace_id=biz-20261119-0004
 ```
@@ -1156,8 +1166,8 @@ curl -X POST "http://<host>:8320/api/search/auto/file" \
 | 行 | 什么时候写 | 阶段 | 其他信息 |
 |---|---|---|---|
 | `业务搜图(上传文件)开始` / `业务搜图(图片链接)开始` | 每个请求，进入接口时的第一行（2026-12-08） | — | `参数=`：这次调用传入的参数；`/file` 另有 `file`（文件名）、`file_size`（收到的字节数）、`content_type`（声明的类型） |
-| `整图搜索完成` / `整图搜索失败` | 每个请求 | embedding推理、vector搜索、后处理（同 `POST /api/search`） | `结果=` 条数；整图有结果时，`已取消=` 列出还在进行、被取消的步骤；失败时 `错误=` |
-| `区域搜索完成` / `区域搜索失败` | 整图没有结果 | 见 §6.6.7 | `检测框=`、`结果=`、`失败=`、`区域检索明细（各框累计）=`、`错误=` |
+| `整图搜索完成` / `整图搜索失败` | 每个请求 | embedding推理、vector搜索、后处理（同 `POST /api/search`） | `结果=` 条数、`阈值=`（这一次用的整图阈值，2026-12-10）；整图有结果时，`已取消=` 列出还在进行、被取消的步骤；失败时 `错误=` |
+| `区域搜索完成` / `区域搜索失败` | 整图没有结果 | 见 §6.6.7 | `检测框=`、`结果=`、`阈值=`（区域阈值）、`失败=`、`区域检索明细（各框累计）=`、`错误=` |
 | `菜谱识别完成` / `菜谱识别失败` | 整图没有结果 | 见 §6.6.6 | `检测框=`、`结果=`（菜名）、`阈值=`、`各框最相近=`、`错误=` |
 | `Global兜底完成` / `Global兜底失败` | 走了兜底 | global搜索、后处理（同 Global 搜图） | `结果=` 条数、`错误=` |
 | `业务搜图(上传文件)` / `业务搜图(图片链接)` | 每个请求，最后一行 | 见下表 | `参数=` |
@@ -1178,7 +1188,7 @@ curl -X POST "http://<host>:8320/api/search/auto/file" \
 
 ```text
 业务搜图(上传文件)开始 | 参数=file=dish.jpg, file_size=183244, content_type=image/jpeg, top_k=10, global_fallback=False | trace_id=biz-20261119-0011
-整图搜索完成 | embedding推理 0.045s | vector搜索 0.012s | 后处理 0.003s | 耗时 0.061s | 结果=3 | 已取消=区域搜索、菜谱识别 | trace_id=biz-20261119-0011
+整图搜索完成 | embedding推理 0.045s | vector搜索 0.012s | 后处理 0.003s | 耗时 0.061s | 结果=3 | 阈值=0.8 | 已取消=区域搜索、菜谱识别 | trace_id=biz-20261119-0011
 业务搜图(上传文件) | 接收请求 0.310s | 读取上传 0.001s | 整图搜索 0.061s | 总耗时 0.373s | 参数=top_k=10, global_fallback=False | trace_id=biz-20261119-0011
 ```
 
@@ -1186,8 +1196,8 @@ curl -X POST "http://<host>:8320/api/search/auto/file" \
 
 ```text
 业务搜图(图片链接)开始 | 参数=image_url=..., top_k=10, global_fallback=True | trace_id=biz-20261119-0012
-整图搜索完成 | embedding推理 0.045s | vector搜索 0.012s | 后处理 0.003s | 耗时 0.061s | 结果=0 | trace_id=biz-20261119-0012
-区域搜索完成 | 排队 0.000s | 图像解码 0.006s | 目标检测 0.431s | 区域裁剪 0.004s | 区域检索 0.070s | 耗时 0.513s | 检测框=2 | 结果=0 | 区域检索明细（各框累计）=embedding推理 0.060s, vector搜索 0.011s, 后处理 0.003s | trace_id=biz-20261119-0012
+整图搜索完成 | embedding推理 0.045s | vector搜索 0.012s | 后处理 0.003s | 耗时 0.061s | 结果=0 | 阈值=0.8 | trace_id=biz-20261119-0012
+区域搜索完成 | 排队 0.000s | 图像解码 0.006s | 目标检测 0.431s | 区域裁剪 0.004s | 区域检索 0.070s | 耗时 0.513s | 检测框=2 | 结果=0 | 阈值=0.8 | 区域检索明细（各框累计）=embedding推理 0.060s, vector搜索 0.011s, 后处理 0.003s | trace_id=biz-20261119-0012
 菜谱识别完成 | 排队 0.000s | 图像解码 0.006s | 目标检测 0.431s | 区域裁剪 0.004s | 菜谱推理 0.030s | 耗时 0.472s | 检测框=2 | 结果=[] | 阈值=0.95 | 各框最相近=荷塘小炒 0.9214、清蒸鲈鱼 0.8807 | trace_id=biz-20261119-0012
 Global兜底完成 | global搜索 1.204s | 后处理 0.380s | 耗时 1.585s | 结果=5 | trace_id=biz-20261119-0012
 业务搜图(图片链接) | 接收请求 0.001s | 图像下载 0.120s | 整图搜索 0.061s | 等待区域搜索 0.452s | 等待菜谱识别 0.000s | Global兜底 1.585s | 总耗时 2.221s | 参数=image_url=..., top_k=10, global_fallback=True | trace_id=biz-20261119-0012
@@ -1204,10 +1214,11 @@ Global兜底完成 | global搜索 1.204s | 后处理 0.380s | 耗时 1.585s | �
 | `POST /api/tools/auto-search/file` | `multipart/form-data`：和 `POST /api/search/auto/file` 一样的 `file` 和表单字段，加下表几项 |
 | `POST /api/tools/auto-search/url` | `application/json`：和 `POST /api/search/auto/url` 一样的字段，加下表几项；未知字段返回 422 |
 
-业务搜图接口没有下面几个参数（用的是配置值）。这里给了只对这一次生效，不改配置；不传、或 `caption` 是空白时用配置值。与业务搜图相同的 `score_threshold`：省略 / `null` 缺省 **0.8**（同 §6.6.1），不是 0.55：
+业务搜图接口没有下面几个参数（用的是配置值）。这里给了只对这一次生效，不改配置；不传、或 `caption` 是空白时用配置值。两个相似度阈值的取值同 §6.6.1（`0`，或 0.30–1），超出返回 `SEARCH_BAD_SCORE_THRESHOLD` 422，什么都不跑；`AUTO_SEARCH_CONFIG` 写错时，写错的那一项在这里给了值就能跑，否则同业务搜图返回 `NOT_READY`。`score_threshold` 不再是参数（2026-12-10 起；`/url` 传了返回 422）：
 
 | 参数 | 代替的配置 |
 |---|---|
+| `full_score_threshold`、`region_score_threshold` | `AUTO_SEARCH_CONFIG` 里同名的项（§6.6.1） |
 | `caption`、`box_threshold`、`text_threshold`、`max_regions` | `AUTO_SEARCH_REGION_CONFIG` 里同名的项 |
 | `recipe_threshold` | `RECIPE_DETECT_CONFIG.threshold` |
 
@@ -1224,7 +1235,7 @@ Global兜底完成 | global搜索 1.204s | 后处理 0.380s | 耗时 1.585s | �
 | `trace_id`、`elapsed_ms`、`timing[]` | 请求 ID、总耗时、请求的各步骤（同 §6.6.8 请求那一行） |
 | `image` | 查询图：`source`（`file` / `url`）、`name`、`bytes`、服务端解码后的 `width`、`height` |
 | `request` | 收到的参数，没传的为 `null` |
-| `search` | 搜自建库实际用的参数（整图和每个框一样）：`scene`、`scene_name`、`top_k`、`score_threshold`（生效值，`0` 为不设）、`model`、`collection`、`dim`、`distance`、`encoder` |
+| `search` | 搜自建库实际用的参数（整图和每个框一样，只有阈值各用各的）：`scene`、`scene_name`、`top_k`、`full_score_threshold`、`region_score_threshold`（这一次用的，`0` 为不设）、`configured_full_score_threshold`、`configured_region_score_threshold`（配置里的，业务搜图接口用的就是它们；这一节写错时为 `null`）、`model`、`collection`、`dim`、`distance`、`encoder` |
 | `whole_image` | `results` 条数；`candidates[]`：`id`、`similarity`、`status`、`hit`（同 `POST /api/search` 的 `items[]`） |
 | `detection` | 实际用的检测参数；`detector`（`GROUNDINGDINO_CONFIG` 的 NMS、去容器框等）；`boxes[]`：`label`、`score`、`box`、`status` |
 | `region_search` | `results` 合并后的条数；`regions[]` 和 `detection.boxes` 里 `status=used` 的框一一对应：`ok`、`error`、`detail`、`elapsed_ms`、`candidates[]` |
@@ -1237,7 +1248,7 @@ Global兜底完成 | global搜索 1.204s | 后处理 0.380s | 耗时 1.585s | �
 | `candidates[].status` | 含义 |
 |---|---|
 | `returned` | 在这一步的结果里 |
-| `below_threshold` | 相似度低于 `score_threshold` |
+| `below_threshold` | 相似度低于这一步的阈值（整图阈值或区域阈值） |
 | `not_found` | 过了阈值，但数据库里没有这张图，或它不在这个场景里（向量库落后于数据库，用「数据核对」查）；`hit` 为 `null` |
 | `duplicate` | 只有区域搜索：另一个框搜到同一张图且相似度更高，合并时留那一条 |
 | `over_top_k` | 只有区域搜索：合并后排在 `top_k` 之后 |
@@ -1252,7 +1263,9 @@ Global兜底完成 | global搜索 1.204s | 后处理 0.380s | 耗时 1.585s | �
 
 日志：各步骤的那几行和业务搜图一样（同一个 `trace_id`）。请求自己的头尾两行也和业务搜图一样（logger `svc.auto_search_trace`）：第一行入参，标题 `模型工具·业务搜图(上传文件)开始` / `模型工具·业务搜图(图片链接)开始`，`参数=` 里另有这次换的配置值；最后一行耗时，标题 `模型工具·业务搜图(上传文件)` / `模型工具·业务搜图(图片链接)`。按标题和业务方的请求区分开。
 
-代码：路由 `backend/app/api/v1/tools.py`，编排 `backend/app/api/services/auto_search_trace.py`，测试 `backend/tests/test_auto_search_trace.py`；前端 `frontend/src/features/model-tools/`（`AutoSearchView.tsx`、`autoTrace.ts`）。
+前端「阈值调节」（2026-12-10）：跑完一次后，结果上方有整图、区域两个阈值（滑块 0.30–1、数值、「不设阈值」），初值是这次调用用的，旁边列出配置值。拖动时按这次返回的候选在浏览器里重算，不重新调用：整图和每个框都列了不设阈值时最相近的 `top_k` 张，按服务端的规则重新判断每张图的去向（相似度低于阈值为 `below_threshold`；区域合并时同一张图留相似度最高的框，相同时留前面的框，取前 `top_k` 条）、各步结论和 `answer`。算不出来的两种情况会说明，并给出「按这组阈值重新运行」：这次调用整图不设阈值、后面几步没有跑；需要 Global 兜底而这次调用没有调 Global。重新运行时把这组阈值填进左边的参数（等于配置值的留空）。「图搜图 → 业务搜图」的「调阈值看效果」带上查询图（或链接）、场景和 `top_k` 打开这里。
+
+代码：路由 `backend/app/api/v1/tools.py`，编排 `backend/app/api/services/auto_search_trace.py`，测试 `backend/tests/test_auto_search_trace.py`；前端 `frontend/src/features/model-tools/`（`AutoSearchView.tsx`、`AutoSearchFields.tsx`、`autoTrace.ts` 的 `retune`）。
 
 
 <a id="batch-search"></a>
@@ -1624,7 +1637,7 @@ POST /api/index/url
 | 项 | 值 | 来源 |
 |---|---|---|
 | `score_threshold` 缺省（`POST /api/search`、`/api/search/batch/*`） | `0.55` | MVP §3.2.1 / A6 |
-| `score_threshold` 缺省（`POST /api/search/auto/file`、`/url`；整图+区域同参） | `0.8` | 2026-12-03 总裁拍板；合法域/显式 0/错误码同左 |
+| 业务搜图（`POST /api/search/auto/file`、`/url`）的阈值 | 不在请求里：`AUTO_SEARCH_CONFIG.full_score_threshold`、`region_score_threshold`，缺省都是 `0.8` | 2026-12-03 总裁拍板 0.8；2026-12-10 改为配置，整图、区域分开；合法域/显式 0 同左，写错时 `NOT_READY` |
 | 关拒识 | 显式 `0` | MVP §3.2.1 |
 | 合法域 | `{0}∪[0.30,1]` | 同上 |
 | 越界 | 422 `SEARCH_BAD_SCORE_THRESHOLD` | 同上 |
@@ -1637,6 +1650,7 @@ POST /api/index/url
 
 | 日期 | 说明 |
 |---|---|
+| 2026-12-10 | **业务搜图的相似度阈值改为配置，整图和区域分开**（无表结构变化、无新迁移；**破坏性：请求参数变化**）：`POST /api/search/auto/file`、`/url` 去掉 `score_threshold`（`/url` 再传按未知字段返回 `VALIDATION_ERROR` 422，`/file` 的多余表单字段被忽略）；整图搜索和区域搜索各用新配置段 `AUTO_SEARCH_CONFIG` 的 `full_score_threshold`、`region_score_threshold`（缺省都是 0.8，合法域 `{0}∪[0.30,1]`，每次请求都读，Nacos 改了不用重启；写错时业务搜图返回 `NOT_READY` 503，Nacos 的这次更新整体不生效；启动和更新时写一行「业务搜图阈值」日志）。`full_score_threshold=0` 时不做目标检测、区域搜索和菜谱识别（原来是 `score_threshold=0`）。整图、区域那两行日志加 `阈值=`。自建库结果卡 `details` 新增 `match`（`full` / `region`，排在 `region` 之后、`outputs_heating` 之前），标明是哪一步搜到的；`details.scenes` 不变，仍是库图所属的场景。模型工具 · 业务搜图（`/api/tools/auto-search/*`）：去掉 `score_threshold`，可以只为这一次给 `full_score_threshold`、`region_score_threshold`（越界 `SEARCH_BAD_SCORE_THRESHOLD` 422）；响应 `search.score_threshold` 换成这两个阈值和它们的配置值。前端：业务搜图不再传阈值，搜索页改为说明阈值由服务端配置，并提供「调阈值看效果」；模型工具 · 业务搜图新增「阈值调节」，按这次的候选在浏览器里重算结果，也能按调好的阈值重新运行。见 §6.6.1、§6.6.3、§6.6.7–§6.6.9、附录 Q、A6 |
 | 2026-12-03 | **业务搜图 auto-search `score_threshold` 缺省 0.55→0.8**（总裁拍板；无表结构变化、无新迁移）：`POST /api/search/auto/file`、`/url` 请求省略或传 `null` 时缺省改为 **0.8**；整图与区域搜索仍共用同一参数，不拆字段。合法域 `{0}∪[0.30,1]`、显式 `0` 关拒识、越界 `SEARCH_BAD_SCORE_THRESHOLD` 不变。`POST /api/search` 与 `/api/search/batch/*` 缺省仍为 **0.55**。前端搜索页控件本轮不改。见 §6.6.1、附录 Q、A6 |
 | 2026-11-27 | **现网搜索结果直接入库 §6.10（本地实现）**（无表结构变化、无新迁移）：新增 `POST /api/index/url`：同一张图的地址按顺序尝试（原图在前，缩略图从大到小），第一张取到的默认存成 JPEG（`image_format=jpg`；已是 JPEG 的原样存）再走普通入库，`source_type` 默认 `external`（列入代码必需的取值）；响应另带 `source`、`attempts`；都取不到时新错误码 `INDEX_SOURCE_UNAVAILABLE` 502，错误结构的 `errors` 列出每个地址的原因（`AppError` 可带逐项原因，内部错误码不带），并记一行失败的入库记录。所有入库的原图上传时按文件头带 `Content-Type`。前端：现网结果卡片 / 列表 / 详情的「入库并标注」、「入库所选」，入库后标「已入库」并可编辑标注；「上传与导入」的场景调整写入抽到 `features/index-upload/sceneWrites.ts` 共用 |
 | 2026-11-26 | **数据核对 §6.9（本地实现）**：新增 `GET /api/consistency`、`POST /api/consistency/check`、`/check/stop`：后台只读核对 PG ↔ 每个在用版本的 Qdrant collection（缺失、丢失、无记录、payload 不一致或待补推、多余的点、和当前版本的差别、编码器抽查、collection 结构）、PG ↔ 对象存储（原图 / 缩略图是否还在、可选 SHA-256、多余文件），报告本进程实际连着的 PG / Qdrant / 对象存储；新错误码 `CONSISTENCY_CHECK_RUNNING` 409；前端「数据核对」页 |

@@ -90,10 +90,14 @@ export interface AutoTraceParams {
   scene: string
   /** null: the server's 10. */
   topK: number | null
-  /** null: the server's 0.55; 0: no threshold. */
-  scoreThreshold: number | null
   globalFallback: boolean
-  /** The rest replace configured values for this call only; null: the configured value (AUTO_SEARCH_REGION_CONFIG). */
+  /**
+   * The rest replace configured values for this call only; null: the configured value. The two
+   * similarity thresholds: AUTO_SEARCH_CONFIG's (业务搜图 itself takes none); 0: no threshold.
+   */
+  fullScoreThreshold: number | null
+  regionScoreThreshold: number | null
+  /** AUTO_SEARCH_REGION_CONFIG's. */
   caption: string | null
   boxThreshold: number | null
   textThreshold: number | null
@@ -113,7 +117,8 @@ export async function traceAutoSearch(
     scene: toApiSceneCode(params.scene),
     global_fallback: params.globalFallback,
     ...(params.topK !== null ? { top_k: params.topK } : {}),
-    ...(params.scoreThreshold !== null ? { score_threshold: params.scoreThreshold } : {}),
+    ...(params.fullScoreThreshold !== null ? { full_score_threshold: params.fullScoreThreshold } : {}),
+    ...(params.regionScoreThreshold !== null ? { region_score_threshold: params.regionScoreThreshold } : {}),
     ...(params.caption !== null ? { caption: params.caption } : {}),
     ...(params.boxThreshold !== null ? { box_threshold: params.boxThreshold } : {}),
     ...(params.textThreshold !== null ? { text_threshold: params.textThreshold } : {}),

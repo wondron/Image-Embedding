@@ -148,7 +148,11 @@ export async function searchLocalBatch({
   return toBatchSearchResponse(payload)
 }
 
-export interface AutoSearchOptions extends Omit<SearchOptions, 'searchNum' | 'topK'> {
+/**
+ * No similarity threshold: the server takes the whole-image search's and the region search's each from
+ * its configuration (AUTO_SEARCH_CONFIG) and refuses `score_threshold` (2026-12-10).
+ */
+export interface AutoSearchOptions extends Omit<SearchOptions, 'searchNum' | 'topK' | 'scoreThreshold'> {
   /** AUTO_TOP_K_MIN..AUTO_TOP_K_MAX; omitted = the server's 10. */
   topK?: number
   /** Ask 现网 Global when the self-built library has nothing; omitted = the server's false. */
@@ -162,21 +166,19 @@ export interface AutoSearchOptions extends Omit<SearchOptions, 'searchNum' | 'to
  * /api/search/auto/url (JSON `{ image_url, … }`; the server refuses unknown fields). §6.6.
  */
 export async function searchAutoImages({
-  file, url, baseUrl, signal, topK, scoreThreshold, traceId, scene, globalFallback, machineInfo,
+  file, url, baseUrl, signal, topK, traceId, scene, globalFallback, machineInfo,
 }: AutoSearchOptions): Promise<SearchResponse> {
   const query = searchQuery({ file, url })
   if (topK !== undefined && !(Number.isInteger(topK) && topK >= AUTO_TOP_K_MIN && topK <= AUTO_TOP_K_MAX)) {
     throw new Error(`返回数量需为 ${AUTO_TOP_K_MIN}–${AUTO_TOP_K_MAX} 的整数。`)
   }
   const apiScene = toApiSceneCode(scene, DEFAULT_SCENE)
-  const threshold = scoreThreshold ?? undefined
   let payload: unknown
   if (query.kind === 'file') {
     const form = new FormData()
     form.append('file', query.file)
     form.append('scene', apiScene)
     if (topK !== undefined) form.append('top_k', String(topK))
-    if (threshold !== undefined) form.append('score_threshold', String(threshold))
     if (globalFallback !== undefined) form.append('global_fallback', String(globalFallback))
     if (traceId) form.append('trace_id', traceId)
     if (machineInfo) form.append('machine_info', machineInfo)
@@ -186,7 +188,6 @@ export async function searchAutoImages({
       image_url: query.url,
       scene: apiScene,
       ...(topK !== undefined ? { top_k: topK } : {}),
-      ...(threshold !== undefined ? { score_threshold: threshold } : {}),
       ...(globalFallback !== undefined ? { global_fallback: globalFallback } : {}),
       ...(traceId ? { trace_id: traceId } : {}),
       ...(machineInfo ? { machine_info: machineInfo } : {}),

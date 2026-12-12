@@ -7,7 +7,11 @@
     整图有结果时，目标检测、区域搜索和菜谱识别也跑完（业务搜图会取消它们），这几步的 used 为 false
     每次搜自建库另外列出场景里最相近的 top_k 张图，没过阈值的也在，各带它的去向（status）
     检测列出 GroundingDINO 给出的全部框，没用上的带原因；菜谱识别列出每个框最相近的几道菜
-    请求可以只为这一次换检测参数和菜谱阈值（AutoSearchTraceOverrides），不动配置
+    请求可以只为这一次换整图阈值、区域阈值、检测参数和菜谱阈值（AutoSearchTraceOverrides），不动配置
+
+调阈值看效果就靠这两点：每次搜索列出的最相近的图不受阈值影响，换一个阈值会返回哪些可以直接从它们的
+相似度看出来（「模型工具 · 业务搜图」的阈值调节在浏览器里这样重新判断，不用再调用）；要连同后面几步一起
+确认时，把两个阈值作为这一次的参数再跑一次。search 里同时给出这一次用的和配置里的阈值。
 
 整图搜索失败时，和业务搜图一样让请求失败。其他步骤失败写在那一步里（status=failed），原因和「数据核对」一样
 遮盖了密钥。Global 兜底是付费的外部服务，只在业务搜图会兜底时（global_fallback=true 且都没有结果）才调。
@@ -43,6 +47,8 @@ from app.api.uploads import read_upload, upload_params
 from app.bootstrap.dependency_logging import redact_text
 from app.bootstrap.state import ApplicationState
 from app.clients.image_fetch import read_url_bytes
+from app.core import errors as err
+from app.core.config.settings import AutoSearchSettings
 from app.core.observability.log_helper import log_params, log_timing, params_text
 from app.schemas.auto_search import AutoSearchResponse
 from app.schemas.auto_search_trace import (
@@ -66,6 +72,7 @@ from app.schemas.auto_search_trace import (
     TraceWholeImage,
 )
 from app.schemas.tools import RECIPE_TOP_K_DEFAULT, RecipeCandidate
+from app.services.retrieval.score_threshold import resolve_score_threshold
 from app.utils.timer import timer_tool
 
 if TYPE_CHECKING:
@@ -87,8 +94,31 @@ def _with_values(config: Mapping[str, Any], name: str, values: Mapping[str, Any]
     return {**config, name: {**(section or {}), **given}}
 
 
+THRESHOLD_KEYS = ("full_score_threshold", "region_score_threshold")  # AUTO_SEARCH_CONFIG 的键，请求里同名
+
+
+def _check_thresholds(overrides: AutoSearchTraceOverrides) -> None:
+    """这一次换的两个相似度阈值：取值范围和配置里的一样（0，或 0.30～1），不在范围内时
+    SEARCH_BAD_SCORE_THRESHOLD，说明是哪一个。不在这里检查的话，它会被当成配置写错（NOT_READY）。
+    """
+    for key in THRESHOLD_KEYS:
+        try:
+            resolve_score_threshold(getattr(overrides, key))  # 没传（None）的不用检查
+        except err.AppError as exc:
+            raise err.search_bad_score_threshold(f"{key}: {exc.detail}") from exc
+
+
+def _configured_thresholds(config: Mapping[str, Any]) -> AutoSearchSettings | None:
+    """配置里的两个相似度阈值（没写的是默认值），用来和这一次用的对照；这一节写错时为 None。"""
+    try:
+        return AutoSearchSettings.from_config(config)
+    except ValueError:
+        return None
+
+
 def _config_for(config: Mapping[str, Any], overrides: AutoSearchTraceOverrides) -> dict[str, Any]:
-    """当前配置，换上这一次请求给的检测参数和菜谱阈值。"""
+    """当前配置，换上这一次请求给的两个相似度阈值、检测参数和菜谱阈值。"""
+    config = _with_values(config, "AUTO_SEARCH_CONFIG", {key: getattr(overrides, key) for key in THRESHOLD_KEYS})
     config = _with_values(config, "AUTO_SEARCH_REGION_CONFIG", {
         "caption": (overrides.caption or "").strip() or None,
         "box_threshold": overrides.box_threshold,
@@ -125,14 +155,21 @@ def _state(
     return {"status": "done", "reason": None}
 
 
-def _search_params(stack: RetrievalStack, explain: Mapping[str, Any]) -> TraceSearchParams:
-    """搜自建库用的参数（整图搜索的 explain），加上编码器的预处理。"""
+def _search_params(
+    stack: RetrievalStack, explain: Mapping[str, Any], used: AutoSearchSettings, configured: AutoSearchSettings | None
+) -> TraceSearchParams:
+    """搜自建库用的参数（整图搜索的 explain），加上编码器的预处理。used：这一次用的两个相似度阈值；
+    configured：配置里的（_configured_thresholds）。
+    """
     model, encoder = explain["model"], stack.embedding.fingerprint()["spec"]
     return TraceSearchParams(
         scene=explain["scene"],
         scene_name=explain["scene_name"],
         top_k=explain["top_k"],
-        score_threshold=explain["score_threshold"],
+        full_score_threshold=used.full_score_threshold,
+        region_score_threshold=used.region_score_threshold,
+        configured_full_score_threshold=configured.full_score_threshold if configured else None,
+        configured_region_score_threshold=configured.region_score_threshold if configured else None,
         model=model["space_id"],
         collection=model["collection"],
         dim=model["dim"],
@@ -285,7 +322,6 @@ async def _trace(
     name: str,
     scene: str | None,
     top_k: int,
-    score_threshold: float | None,
     global_fallback: bool,
     machine_info: str | None,
     overrides: AutoSearchTraceOverrides,
@@ -293,13 +329,13 @@ async def _trace(
     timer: timer_tool,
 ) -> AutoSearchTraceResponse:
     stack = require_retrieval(runtime)
+    configured = _configured_thresholds(runtime.config)
     trace = AutoSearchTrace(config=_config_for(runtime.config, overrides), recipe_top_k=RECIPE_TOP_K_DEFAULT)
     answer = await run_auto_search(
         runtime,
         image_bytes=image_bytes,
         scene=scene,
         top_k=top_k,
-        score_threshold=score_threshold,
         global_fallback=global_fallback,
         machine_info=machine_info,
         trace_id=trace_id,
@@ -311,7 +347,7 @@ async def _trace(
 
     def prepare() -> tuple[tuple[int, int], TraceSearchParams]:
         """在工作线程里：查询图的高和宽（和检测一样解码），以及搜索参数（编码器的指纹第一次用时要算）。"""
-        return decode(image_bytes).shape[:2], _search_params(stack, trace.whole["explain"])
+        return decode(image_bytes).shape[:2], _search_params(stack, trace.whole["explain"], trace.thresholds, configured)
 
     (height, width), search = await run_in_threadpool(prepare)
     candidates = trace.whole["explain"]["candidates"]
@@ -323,7 +359,7 @@ async def _trace(
         timing=_timing(timer.items()),
         image=TraceImage(source=source, name=name, bytes=len(image_bytes), width=int(width), height=int(height)),
         request=TraceRequest(
-            scene=scene, top_k=top_k, score_threshold=score_threshold, global_fallback=global_fallback,
+            scene=scene, top_k=top_k, global_fallback=global_fallback,
             **overrides.model_dump(include=set(AutoSearchTraceOverrides.model_fields)),
         ),
         search=search,
@@ -371,7 +407,6 @@ async def trace_file(
     *,
     scene: str | None,
     top_k: int,
-    score_threshold: float | None,
     global_fallback: bool,
     machine_info: str | None,
     overrides: AutoSearchTraceOverrides,
@@ -380,16 +415,17 @@ async def trace_file(
     """上传的查询图：读取方式和业务搜图的 /file 一样。"""
     timer = timer_tool()
     params = {
-        "scene": scene, "top_k": top_k, "score_threshold": score_threshold, "global_fallback": global_fallback,
+        "scene": scene, "top_k": top_k, "global_fallback": global_fallback,
         "machine_info": machine_info, **overrides.model_dump(),
     }
     with _logged("上传文件", timer, params, trace_id, file=file):
+        _check_thresholds(overrides)
         require_retrieval(runtime)  # 在读取上传文件之前先确定 NOT_READY
         with timer.step("读取上传"):
             image_bytes = await read_upload(file, runtime.max_image_bytes)
         return await _trace(
             runtime, image_bytes=image_bytes, source="file", name=file.filename or "upload",
-            scene=scene, top_k=top_k, score_threshold=score_threshold, global_fallback=global_fallback,
+            scene=scene, top_k=top_k, global_fallback=global_fallback,
             machine_info=machine_info, overrides=overrides, trace_id=trace_id, timer=timer,
         )
 
@@ -400,6 +436,7 @@ async def trace_url(
     """图片链接：由服务端下载，规则和业务搜图的 /url 一样（只允许公网地址）。"""
     timer = timer_tool()
     with _logged("图片链接", timer, body.model_dump(mode="json", exclude={"trace_id"}), trace_id):
+        _check_thresholds(body)
         require_retrieval(runtime)  # 在下载任何东西之前先确定 NOT_READY
         with timer.step("图像下载"):
             image_bytes = await read_url_bytes(
@@ -407,7 +444,7 @@ async def trace_url(
             )
         return await _trace(
             runtime, image_bytes=image_bytes, source="url", name=body.image_url,
-            scene=body.scene, top_k=body.top_k, score_threshold=body.score_threshold,
+            scene=body.scene, top_k=body.top_k,
             global_fallback=body.global_fallback, machine_info=body.machine_info, overrides=body,
             trace_id=trace_id, timer=timer,
         )

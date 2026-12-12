@@ -9,7 +9,6 @@ from app.schemas.auto_search import (
     MACHINE_INFO_DOC,
     MACHINE_INFO_MAX_LENGTH,
     SCENE_DOC,
-    SCORE_THRESHOLD_DOC,
     TOP_K_DEFAULT,
     TOP_K_DOC,
     TOP_K_MAX,
@@ -20,7 +19,9 @@ from app.schemas.auto_search_trace import (
     CAPTION_DOC,
     MAX_REGIONS_DOC,
     RECIPE_THRESHOLD_DOC,
+    REGION_SCORE_THRESHOLD_DOC,
     TEXT_THRESHOLD_DOC,
+    FULL_SCORE_THRESHOLD_DOC,
     AutoSearchTraceOverrides,
     AutoSearchTraceResponse,
     AutoSearchTraceUrlRequest,
@@ -133,10 +134,13 @@ async def recipe(
 
 _AUTO_SEARCH_DESCRIPTION = (
     "按业务搜图（POST /api/search/auto/*）处理一张图，返回每一步用的参数和结果：整图搜索、目标检测、区域搜索、菜谱识别、"
-    "Global 兜底；answer 是业务搜图会返回的响应（跑的是同一份代码）。请求参数和业务搜图一样，另外可以只为这一次换检测参数"
-    "（caption、box_threshold、text_threshold、max_regions）和菜谱阈值（recipe_threshold），不动配置。"
+    "Global 兜底；answer 是业务搜图会返回的响应（跑的是同一份代码）。请求参数和业务搜图一样，另外可以只为这一次换"
+    "整图搜索和区域搜索的相似度阈值（full_score_threshold、region_score_threshold：0 不设阈值，其余 0.30～1，"
+    "不传时用 AUTO_SEARCH_CONFIG 里的）、检测参数（caption、box_threshold、text_threshold、max_regions）和"
+    "菜谱阈值（recipe_threshold），不动配置；search 里同时给出这一次用的和配置里的两个阈值。"
     "和业务搜图不同的是：整图有结果时后面几步也跑完（used=false，结果不进 answer）；每次搜自建库另外列出场景里最相近的 "
-    "top_k 张图，没过阈值的也在；检测列出全部框，没用上的带原因；菜谱识别列出每个框最相近的几道菜。"
+    "top_k 张图，没过阈值的也在（换一个阈值会返回哪些，从它们的相似度就能看出来）；检测列出全部框，没用上的带原因；"
+    "菜谱识别列出每个框最相近的几道菜。"
     "整图搜索失败时和业务搜图一样返回错误；其他步骤失败写在那一步的 status、reason 里。"
     "只在 global_fallback=true 且都没有结果时才调用付费的 Global。"
 )
@@ -154,8 +158,9 @@ async def auto_search_trace_by_file(
     file: UploadFile = File(..., description="查询图片（JPG / PNG / WebP / BMP，最大 15 MB）"),
     scene: str | None = Form(default=None, description=SCENE_DOC),
     top_k: int = Form(default=TOP_K_DEFAULT, ge=1, le=TOP_K_MAX, description=TOP_K_DOC),
-    score_threshold: float | None = Form(default=None, description=SCORE_THRESHOLD_DOC),
     global_fallback: bool = Form(default=False, description=GLOBAL_FALLBACK_DOC),
+    full_score_threshold: float | None = Form(default=None, description=FULL_SCORE_THRESHOLD_DOC),
+    region_score_threshold: float | None = Form(default=None, description=REGION_SCORE_THRESHOLD_DOC),
     caption: str | None = Form(default=None, description=CAPTION_DOC),
     box_threshold: float | None = Form(default=None, ge=0, le=1, description=BOX_THRESHOLD_DOC),
     text_threshold: float | None = Form(default=None, ge=0, le=1, description=TEXT_THRESHOLD_DOC),
@@ -170,10 +175,11 @@ async def auto_search_trace_by_file(
         file,
         scene=scene,
         top_k=top_k,
-        score_threshold=score_threshold,
         global_fallback=global_fallback,
         machine_info=machine_info,
         overrides=AutoSearchTraceOverrides(
+            full_score_threshold=full_score_threshold,
+            region_score_threshold=region_score_threshold,
             caption=caption,
             box_threshold=box_threshold,
             text_threshold=text_threshold,
