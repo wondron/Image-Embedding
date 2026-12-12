@@ -268,10 +268,10 @@ class AutoSearchConfigReloadTests(unittest.TestCase):
 
 
 class AutoSearchRequestTests(unittest.TestCase):
-    """业务搜图的请求里没有相似度阈值。"""
+    """业务搜图的请求定不了相似度阈值：只有为兼容旧调用方接收的 score_threshold，标为已废弃。"""
 
-    def test_neither_route_documents_a_threshold_parameter(self):
-        self.assertNotIn("score_threshold", AutoSearchUrlRequest.model_fields)
+    def test_the_only_threshold_parameter_is_the_deprecated_score_threshold(self):
+        self.assertTrue(AutoSearchUrlRequest.model_fields["score_threshold"].deprecated)
         app = FastAPI()
         app.include_router(auto_routes.router)
         schema = app.openapi()
@@ -281,7 +281,8 @@ class AutoSearchRequestTests(unittest.TestCase):
             with self.subTest(schema=name):
                 properties = schema["components"]["schemas"][name]["properties"]
                 self.assertIn("top_k", properties)
-                self.assertEqual([key for key in properties if "threshold" in key], [])
+                self.assertEqual([key for key in properties if "threshold" in key], ["score_threshold"])
+                self.assertIs(properties["score_threshold"].get("deprecated"), True)
 
 
 if __name__ == "__main__":

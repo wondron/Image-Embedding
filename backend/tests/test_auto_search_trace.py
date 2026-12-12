@@ -647,14 +647,20 @@ class AutoSearchTraceTests(unittest.TestCase):
         self.assertEqual(self.thresholds(body), ((0.55, 0.62), (None, None)))
         self.assertEqual(body["region_search"]["results"], 3)
 
-    def test_score_threshold_is_no_longer_a_request_parameter(self):
+    def test_score_threshold_is_accepted_and_has_no_effect(self):
+        """score_threshold 只为兼容旧调用方接收（业务搜图和排查一样），不起作用：照样按配置的阈值。"""
         link = "https://x.example/dish.png"
-        # JSON 请求体里不认识的字段一向返回 422
-        for path in ("/api/search/auto/url", "/api/tools/auto-search/url"):
-            with self.subTest(path=path):
-                body = self.post(path, status=422, json={"image_url": link, "score_threshold": 0.3})
-                self.assertEqual(body["error"], "VALIDATION_ERROR")
-        # 表单里多出来的字段一向被忽略：照样按配置的阈值
+        for value in (0.3, 0):  # 0 原来是「不设阈值」
+            with self.subTest(value=value):
+                self.assertEqual(
+                    self.post("/api/search/auto/url", json={"image_url": link, "trace_id": "t-6", "score_threshold": value}),
+                    self.post("/api/search/auto/url", json={"image_url": link, "trace_id": "t-6"}),
+                )
+                with self.assertLogs("svc.auto_search_trace", level="INFO") as logs:
+                    body = self.post("/api/tools/auto-search/url", json={"image_url": link, "score_threshold": value})
+                self.assertEqual(self.thresholds(body), ((0.55, 0.55), (0.55, 0.55)))
+                self.assertNotIn("score_threshold", body["request"])
+                self.assertIn(f", score_threshold={value:g}（已忽略）, ", logs.records[0].getMessage())
         self.assertEqual(self.business(trace_id="t-6", score_threshold="0"), self.business(trace_id="t-6"))
         self.assertEqual(self.thresholds(self.trace(score_threshold="0")), ((0.55, 0.55), (0.55, 0.55)))
 

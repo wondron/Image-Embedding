@@ -261,7 +261,7 @@ B. `application/json`：`{ "img_url": "https://..." }`
 
 #### 3.2.1 `score_threshold`（拒识 · FE 可调）
 
-> **沿革（2026-12-03）**：业务搜图 `POST /api/search/auto/file`、`/url` 的 `score_threshold` 缺省已在现行 SSOT `docs/image-search-pg-v01-data-contract.md` §6.6.1 **另定为 0.8**（整图+区域同参）；**2026-12-10 起**业务搜图请求里不再有 `score_threshold`，整图、区域各用配置 `AUTO_SEARCH_CONFIG` 里的一个阈值（缺省都是 0.8，合法域同本节）。本节数字仍描述 `POST /api/search`（及后来的 batch）缺省 **0.55**，不必按本节覆盖 auto-search。
+> **沿革（2026-12-03）**：业务搜图 `POST /api/search/auto/file`、`/url` 的 `score_threshold` 缺省已在现行 SSOT `docs/image-search-pg-v01-data-contract.md` §6.6.1 **另定为 0.8**（整图+区域同参）；**2026-12-10 起**业务搜图的阈值由配置决定，整图、区域各用 `AUTO_SEARCH_CONFIG` 里的一个（缺省都是 0.8，合法域同本节）；请求里的 `score_threshold` 只为兼容接收，不起作用（2026-12-12）。本节数字仍描述 `POST /api/search`（及后来的 batch）缺省 **0.55**，不必按本节覆盖 auto-search。
 
 **目的**：挡住「不像」的自建命中；低于阈值的点**不入** `result`。算法烟测（食物微调 ONNX + Cosine L2 dim=1024）：近图 ≈0.99，噪声约 0.55 可拒 → **默认 0.55**。
 

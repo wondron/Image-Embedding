@@ -446,10 +446,30 @@ class BusinessSearchRegionTests(unittest.TestCase):
         self.assertIn(" | 结果=0 | 阈值=0.8 | ", self.service_line(records, "整图搜索完成"))
         self.assertIn(" | 结果=1 | 阈值=0.8 | ", self.service_line(records, "区域搜索完成"))
 
-    def test_the_request_cannot_set_a_threshold(self):
-        """阈值只按配置。JSON 请求体不认识的字段一向返回 422；表单里多出来的字段一向被忽略。"""
+    def test_a_score_threshold_in_the_request_is_accepted_and_has_no_effect(self):
+        """阈值只按配置。旧调用方传的 score_threshold 照样接收（兼容），但不起作用：传多少都按配置，
+        超出 0.30～1 也不报错；「开始」那行日志照写传了多少，注明已忽略。
+        """
         self.vectors.hits[WHOLE] = [{"id": ROW_D, "score": 0.1}]
-        for field in ("score_threshold", "full_score_threshold", "region_score_threshold"):
+        for value in (0, 0.55, 0.9, 2):  # 0 原来是「不设阈值」：整图会返回 0.1 的 D
+            for post, given, title in (
+                (self.by_url, value, "业务搜图(图片链接)开始"),
+                (self.by_file, str(value), "业务搜图(上传文件)开始"),
+            ):
+                with self.subTest(score_threshold=given, title=title):
+                    body, records = post(score_threshold=given)
+                    self.assertEqual(self.ids(body), [ROW_A, ROW_B, ROW_C])  # 配置的 0.55：整图没有，区域的
+                    self.assertEqual(self.searched(), {WHOLE: 0.55, LEFT_CROP: 0.55, RIGHT_CROP: 0.55})
+                    (start,) = [r.getMessage() for r in records if r.name == "autosearch" and r.getMessage().startswith(title)]
+                    self.assertIn(f", score_threshold={value:g}（已忽略）, ", start)
+        _, records = self.by_url()
+        (start,) = [r.getMessage() for r in records if r.name == "autosearch" and "开始" in r.getMessage()]
+        self.assertNotIn("score_threshold", start)  # 没传就不写
+
+    def test_the_configured_thresholds_are_not_request_fields(self):
+        """配置里的两个键不是请求参数：JSON 请求体不认识的字段一向返回 422；表单里多出来的字段一向被忽略。"""
+        self.vectors.hits[WHOLE] = [{"id": ROW_D, "score": 0.1}]
+        for field in ("full_score_threshold", "region_score_threshold"):
             with self.subTest(field=field):
                 body, _ = self.by_url(status=422, **{field: 0})
                 self.assertEqual(body["error"], "VALIDATION_ERROR")

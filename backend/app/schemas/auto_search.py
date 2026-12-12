@@ -3,8 +3,8 @@
 用整图查自建库；整图没有结果时，用 GroundingDINO 在图里找到的区域（AUTO_SEARCH_REGION_CONFIG）
 和在这些区域里识别出的菜名（RECIPE_DETECT_CONFIG），它们和整图搜索同时启动，最后合并；都没有
 结果时，用 Global 搜图作为可选兜底（app.api.services.auto_search）。
-请求里没有相似度阈值：整图搜索和区域搜索各用配置里自己的那个（AUTO_SEARCH_CONFIG 的
-full_score_threshold、region_score_threshold）。
+相似度阈值不由请求决定：整图搜索和区域搜索各用配置里自己的那个（AUTO_SEARCH_CONFIG 的
+full_score_threshold、region_score_threshold）。请求里的 score_threshold 只为兼容旧调用方接收，不起作用。
 items[] 是各通道共用的结果卡（app.schemas.search_hit），每张卡的第一个字段是 source：
 它来自哪个通道。和通道有关的信息在结果卡上，不在外层：自建库结果卡的 details 说明是否
 带加热信息（outputs_heating），以及它是整图搜索还是区域搜索找到的（match）。fallback 说明 Global 搜图的情况，也就说明了 items 为空时
@@ -28,9 +28,14 @@ SCENE_DOC = (
 )
 TOP_K_DOC = (
     f"最多返回多少条，1～{TOP_K_MAX}，默认 {TOP_K_DEFAULT}。自建库：相似度达到阈值的前 top_k 条"
-    "（区域搜索时每个检测框各取 top_k 条，合并后再取 top_k 条）；阈值不在请求里，整图搜索和区域搜索"
-    "各用配置 AUTO_SEARCH_CONFIG 的 full_score_threshold、region_score_threshold。"
+    "（区域搜索时每个检测框各取 top_k 条，合并后再取 top_k 条）；阈值由配置决定，整图搜索和区域搜索"
+    "各用 AUTO_SEARCH_CONFIG 的 full_score_threshold、region_score_threshold。"
     "Global 兜底：向上游要 top_k 条。菜谱识别的那一条结果卡不占这个数量"
+)
+SCORE_THRESHOLD_DOC = (
+    "已废弃，不起作用：只为兼容旧调用方仍然接收（2026-12-12），传不传、传多少都一样，不校验取值。"
+    "相似度阈值由配置决定：整图搜索按 AUTO_SEARCH_CONFIG.full_score_threshold，"
+    "区域搜索按 AUTO_SEARCH_CONFIG.region_score_threshold"
 )
 GLOBAL_FALLBACK_DOC = (
     "整图和区域搜索都没有达到阈值的结果、菜谱识别（开启时）也没有识别到菜名时，是否用现网 Global 搜图兜底；"
@@ -45,8 +50,8 @@ MACHINE_INFO_DOC = f"调用方设备信息（如设备型号），只用于日�
 
 class AutoSearchUrlRequest(BaseModel):
     """POST /api/search/auto/url 的 JSON 请求体。未知字段会被拒绝（422），这样拼错的或过时的
-    参数名（img_url、search_num、global_switch，以及 2026-12-10 起不再接收的 score_threshold）
-    不会被悄悄忽略。
+    参数名（img_url、search_num、global_switch）不会被悄悄忽略。score_threshold 不一样：阈值
+    2026-12-10 起由配置决定，它为兼容旧调用方仍然接收，但不起作用。
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -56,6 +61,8 @@ class AutoSearchUrlRequest(BaseModel):
     )
     scene: str | None = Field(default=None, description=SCENE_DOC)
     top_k: int = Field(default=TOP_K_DEFAULT, ge=1, le=TOP_K_MAX, description=TOP_K_DOC)
+    # 只为兼容接收；读它用 model_dump（pydantic 在读 deprecated 字段的属性时会发 DeprecationWarning）
+    score_threshold: float | None = Field(default=None, deprecated=True, description=SCORE_THRESHOLD_DOC)
     global_fallback: bool = Field(default=False, description=GLOBAL_FALLBACK_DOC)
     trace_id: str | None = Field(default=None, description=TRACE_ID_DOC)
     machine_info: str | None = Field(default=None, max_length=MACHINE_INFO_MAX_LENGTH, description=MACHINE_INFO_DOC)

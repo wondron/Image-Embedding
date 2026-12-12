@@ -32,7 +32,13 @@ from fastapi import UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import require_retrieval
-from app.api.services.auto_search import RECIPE_STEP, REGION_STEP, AutoSearchTrace, run_auto_search
+from app.api.services.auto_search import (
+    RECIPE_STEP,
+    REGION_STEP,
+    AutoSearchTrace,
+    ignored_score_threshold,
+    run_auto_search,
+)
 from app.api.services.recipe_detect import RecipeOutcome, recognised
 from app.api.services.region_search import (
     JPEG_QUALITY,
@@ -433,9 +439,13 @@ async def trace_file(
 async def trace_url(
     runtime: ApplicationState, body: AutoSearchTraceUrlRequest, *, trace_id: str
 ) -> AutoSearchTraceResponse:
-    """图片链接：由服务端下载，规则和业务搜图的 /url 一样（只允许公网地址）。"""
+    """图片链接：由服务端下载，规则和业务搜图的 /url 一样（只允许公网地址）。请求体也一样：
+    score_threshold 只为兼容接收，不起作用（换阈值用 full_score_threshold、region_score_threshold）。
+    """
     timer = timer_tool()
-    with _logged("图片链接", timer, body.model_dump(mode="json", exclude={"trace_id"}), trace_id):
+    params = body.model_dump(mode="json", exclude={"trace_id"})
+    params["score_threshold"] = ignored_score_threshold(params["score_threshold"])
+    with _logged("图片链接", timer, params, trace_id):
         _check_thresholds(body)
         require_retrieval(runtime)  # 在下载任何东西之前先确定 NOT_READY
         with timer.step("图像下载"):

@@ -425,8 +425,9 @@ export type PredictHitWire = SearchHitBaseWire<PredictHitDetailsWire>
 /**
  * schemas/auto_search.py AutoSearchUrlRequest — the JSON body of POST /api/search/auto/url; the
  * file route (multipart) takes the same names as form fields. The server refuses unknown fields.
- * There is no similarity threshold: the whole-image search and the region search each use their own
- * from the server's configuration (AUTO_SEARCH_CONFIG); `score_threshold` is refused since 2026-12-10.
+ * The request does not set the similarity thresholds: the whole-image search and the region search each
+ * use their own from the server's configuration (AUTO_SEARCH_CONFIG). `score_threshold` is still taken
+ * for older callers (2026-12-12) but does nothing, so it is left out here.
  */
 export interface AutoSearchUrlRequestWire {
   image_url: string

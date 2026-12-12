@@ -206,6 +206,13 @@ def _thresholds(config: Mapping[str, Any]) -> AutoSearchSettings:
         raise err.not_ready(f"AUTO_SEARCH_CONFIG 配置有误：{exc}") from exc
 
 
+def ignored_score_threshold(value: float | None) -> str | None:
+    """请求里的 score_threshold 在日志参数里的写法。它 2026-12-12 起只为兼容旧调用方接收，不起作用
+    （阈值按 AUTO_SEARCH_CONFIG）：传了多少照写，注明已忽略；没传为 None，不输出。
+    """
+    return None if value is None else f"{value:g}（已忽略）"
+
+
 def _recipe_settings(config: Mapping[str, Any], skipped: dict[str, str], trace_id: str) -> RecipeDetectSettings | None:
     """config 的 RECIPE_DETECT_CONFIG；这一步关闭或配置段用不了时为 None，原因记在 skipped 里。"""
     name = "RECIPE_DETECT_CONFIG"

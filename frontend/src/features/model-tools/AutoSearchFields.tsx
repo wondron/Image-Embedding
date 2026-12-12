@@ -94,7 +94,7 @@ export function AutoSearchFields({ draft, onChange }: { draft: AutoDraft; onChan
             value={draft.regionThreshold} aria-invalid={!regionValid} aria-describedby={ids.thresholdHint} onChange={event => set({ regionThreshold: event.target.value })} />
         </div>
       </div>
-      <small id={ids.thresholdHint} className="mt-hint">业务搜图接口不收阈值，整图搜索和区域搜索（每个检测框）各用 AUTO_SEARCH_CONFIG 里的一个。这里填了只对这一次调用生效，留空用配置值；0 表示不设阈值，整图不设时后面几步都不做。跑完后可以在结果上方拖动这两个阈值，直接看结果怎么变。</small>
+      <small id={ids.thresholdHint} className="mt-hint">业务搜图的阈值由配置决定（接口里的 score_threshold 不起作用），整图搜索和区域搜索（每个检测框）各用 AUTO_SEARCH_CONFIG 里的一个。这里填了只对这一次调用生效，留空用配置值；0 表示不设阈值，整图不设时后面几步都不做。跑完后可以在结果上方拖动这两个阈值，直接看结果怎么变。</small>
       {!fullValid && <p className="mg-form-error" role="alert">整图阈值要是 {range}。</p>}
       {!regionValid && <p className="mg-form-error" role="alert">区域阈值要是 {range}。</p>}
     </div>

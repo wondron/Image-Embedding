@@ -137,7 +137,7 @@ function ThresholdTuner({ trace, retuned, value, onChange, onRerun, rerunning }:
     </header>
     <ThresholdRow label="整图阈值" value={value.full} called={called.full} count={`整图 ${whole.results} 条`} onChange={next => onChange({ ...value, full: next })} />
     <ThresholdRow label="区域阈值" value={value.region} called={called.region} count={regionCount} onChange={next => onChange({ ...value, region: next })} />
-    <small id={hint} className="mt-hint">业务搜图接口不收阈值，用的是上面的配置值。拖动只在浏览器里按这次搜到的候选重新判断（整图和每个检测框都列了不设阈值时最相近的 top_k 张，结果就在其中），下面各步的去向、结论和返回的结果都跟着变，不重新调用；只有要用 Global 兜底、或者要看这次没跑的步骤时，才需要重新运行。调好后改 Nacos 的 AUTO_SEARCH_CONFIG，下一次请求起生效，不用重启。</small>
+    <small id={hint} className="mt-hint">业务搜图的阈值由配置决定，用的是上面的配置值。拖动只在浏览器里按这次搜到的候选重新判断（整图和每个检测框都列了不设阈值时最相近的 top_k 张，结果就在其中），下面各步的去向、结论和返回的结果都跟着变，不重新调用；只有要用 Global 兜底、或者要看这次没跑的步骤时，才需要重新运行。调好后改 Nacos 的 AUTO_SEARCH_CONFIG，下一次请求起生效，不用重启。</small>
     {(tuned || (configured && !sameThresholds(value, configured))) && <div className="as-tuner-actions">
       {tuned && <button type="button" className="text-button rt-reset" onClick={() => onChange(called)}>
         <RotateCcw size={13} aria-hidden />回到这次调用的阈值（整图 {thresholdText(called.full)}，区域 {thresholdText(called.region)}）
