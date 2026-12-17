@@ -12,6 +12,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
+from urllib.parse import urlsplit
 
 import numpy as np
 
@@ -20,6 +21,12 @@ logger = logging.getLogger("qdrant")
 NAMED_VECTOR = "global"
 DEFAULT_URL = "http://localhost:6333"
 DISTANCES = ("cosine", "dot", "euclid")
+# REST 连接池里的空闲连接最多留多久（秒）。Qdrant 的 REST 服务（actix-web）空闲 5 秒就关连接，httpx
+# 默认也留 5 秒：两边一样长时，偶尔会把请求写到服务端刚关掉的连接上，报 "Server disconnected without
+# sending a response"。客户端提前丢掉空闲连接，留出余量。
+REST_KEEPALIVE_EXPIRY = 2.0
+# qdrant-client 对这两个地址本来就不复用连接，不用改
+_LOCAL_HOSTS = ("localhost", "127.0.0.1")
 
 PointId = Union[int, str, uuid.UUID]
 
@@ -81,6 +88,13 @@ class QdrantConnection:
         }
         if self.api_key:
             kwargs["api_key"] = self.api_key
+        if urlsplit(self.url).hostname not in _LOCAL_HOSTS:
+            import httpx
+
+            # 连接数上限沿用 httpx 的默认值（100 / 20），只把空闲连接的保留时间改短
+            kwargs["limits"] = httpx.Limits(
+                max_connections=100, max_keepalive_connections=20, keepalive_expiry=REST_KEEPALIVE_EXPIRY
+            )
         return QdrantClient(**kwargs)
 
 

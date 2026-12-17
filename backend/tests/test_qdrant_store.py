@@ -32,12 +32,29 @@ def new_store(**kw):
     return store
 
 
+def rest_pool(client):
+    """qdrant-client 发 REST 请求实际用的 httpcore 连接池（私有属性，升级 qdrant-client 或 httpx 后可能要跟着改）。"""
+    return client._client.openapi_client.client._client._transport._pool
+
+
 class QdrantConnectionTests(unittest.TestCase):
     def test_from_mapping_host_port_and_overrides(self):
         conn = QdrantConnection.from_mapping({"host": "q", "port": 6334, "api_key": "k", "timeout": 5})
         self.assertEqual((conn.url, conn.api_key, conn.timeout), ("http://q:6334", "k", 5.0))
         conn = QdrantConnection.from_mapping({"url": "http://a:1/"}, url="http://b:2", prefer_grpc=False)
         self.assertEqual((conn.url, conn.prefer_grpc), ("http://b:2", False))
+
+    def test_rest_pool_drops_idle_connections_before_qdrant_closes_them(self):
+        # Qdrant 的 REST 服务空闲 5 秒关连接：池子要比它先丢掉空闲连接，连接数上限仍是 httpx 的默认值
+        remote = QdrantConnection(url="http://qdrant.internal:6333", prefer_grpc=False).create_client()
+        self.addCleanup(remote.close)
+        pool = rest_pool(remote)
+        self.assertLess(pool._keepalive_expiry, 5)
+        self.assertEqual((pool._max_connections, pool._max_keepalive_connections), (100, 20))
+        # 本机地址照旧交给 qdrant-client：不复用连接
+        local = QdrantConnection(url="http://127.0.0.1:6333", prefer_grpc=False).create_client()
+        self.addCleanup(local.close)
+        self.assertEqual(rest_pool(local)._max_keepalive_connections, 0)
 
 
 class QdrantStoreTests(unittest.TestCase):

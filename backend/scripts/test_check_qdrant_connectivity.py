@@ -10,7 +10,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import check_qdrant_connectivity as probe
 from app.clients.qdrant import QdrantConnection
@@ -43,7 +43,7 @@ class QdrantConnectivityTests(unittest.TestCase):
         with patch("qdrant_client.QdrantClient") as constructor:
             connection.create_client()
         constructor.assert_called_once_with(url=connection.url, api_key=connection.api_key, timeout=2.0,
-                                            prefer_grpc=False, check_compatibility=False)
+                                            prefer_grpc=False, check_compatibility=False, limits=ANY)
 
     def test_host_port_config_matches_production_parsing(self):
         connection = probe.parse_connection({"QDRANT_CONFIG": {"host": "qdrant", "port": 6333}})
