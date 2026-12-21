@@ -147,7 +147,7 @@ test('自建库批量走 files 接口，逐图失败可重试，卡片分别显�
         : { index, input, ok: true, source: 'self', items: [hit], elapsed_ms: 50 }),
     } })
   })
-  await page.goto('/')
+  await page.goto('/?view=search')
   await page.getByRole('button', { name: '批量搜索', exact: true }).click()
   await page.getByLabel('选择批量查询图片').setInputFiles([upload('good.png'), upload('bad.png')])
   await page.getByRole('button', { name: '开始批量搜索', exact: true }).click()
@@ -173,7 +173,7 @@ test('自建库批量停止忽略旧响应，继续重新请求停止的图片',
     if (call === 1) finishOld()
   })
   try {
-    await page.goto('/')
+    await page.goto('/?view=search')
     await page.getByRole('button', { name: '批量搜索', exact: true }).click()
     await page.getByLabel('选择批量查询图片').setInputFiles(upload('query.png'))
     await page.getByRole('button', { name: '开始批量搜索', exact: true }).click()
@@ -198,7 +198,7 @@ test('业务搜图传递兜底开关，兜底失败作为搜索提示显示', as
         ? { status: 'failed', error: 'GLOBAL_FAILED', detail: 'controlled failure' }
         : { status: 'disabled' } } })
   })
-  await page.goto('/')
+  await page.goto('/?view=search')
   await page.getByRole('button', { name: '业务搜图', exact: true }).click()
   await page.getByRole('button', { name: '图片链接', exact: true }).click()
   await page.getByLabel('图片地址').fill('https://fixture.test/query.png')
@@ -216,7 +216,7 @@ test('业务搜图传递兜底开关，兜底失败作为搜索提示显示', as
 })
 
 test('业务搜图不传阈值：说明阈值由服务端配置，「调阈值看效果」把查询、场景和返回数量带到模型工具 · 业务搜图', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?view=search')
   // 自建库 has its own threshold control; 业务搜图 says where its thresholds come from instead
   const queryPanel = page.getByRole('region', { name: '图像搜索' })
   await expect(queryPanel.locator('.score-threshold-control')).toHaveCount(1)
@@ -250,7 +250,7 @@ test('业务搜图把菜谱识别的菜名显示成一张没有图片的结果�
   await page.route('**/api/search/auto/url', route => route.fulfill({ json: selfBuiltHits
     ? { ok: true, trace_id: 'recipe-1', scene: 'general', items: [selfBuilt, recipe], fallback: { status: 'not_needed' } }
     : { ok: true, trace_id: 'recipe-2', scene: 'general', items: [recipe], fallback: { status: 'not_needed' } } }))
-  await page.goto('/')
+  await page.goto('/?view=search')
   await page.getByRole('button', { name: '业务搜图', exact: true }).click()
   await page.getByRole('button', { name: '图片链接', exact: true }).click()
   await page.getByLabel('图片地址').fill('https://fixture.test/query.png')
@@ -320,7 +320,7 @@ test('业务搜图标出区域搜索的结果和查询图上的那个区域；�
       threshold: 0.95, top_k: 5, detected: 0, regions: [], names: [], whole_image: [{ label: '荷塘小炒', score: 0.7 }], latency_ms: 300, classify_ms: 20,
     } })
   })
-  await page.goto('/')
+  await page.goto('/?view=search')
   await page.getByRole('button', { name: '业务搜图', exact: true }).click()
   await page.getByLabel('选择查询图片', { exact: true }).setInputFiles(upload('query.png'))
   await page.getByRole('button', { name: '开始搜索', exact: true }).click()

@@ -1,0 +1,54 @@
+/* 「账号管理」页。面板、按钮沿用管理页的样式（components/ManagementViews.css）。 */
+.acct-page { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.acct-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.acct-summary { color: var(--muted); font-size: 13px; line-height: 1.7; }
+
+.acct-table-scroll { overflow-x: auto; }
+.acct-table { width: 100%; min-width: 820px; border-collapse: collapse; font-size: 14px; }
+.acct-table th,
+.acct-table td { padding: 10px 14px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; white-space: nowrap; }
+.acct-table thead th { background: #f6f7f8; color: #334155; font-size: 13px; font-weight: 700; }
+.acct-table tbody th { font-weight: 600; }
+.acct-table tbody tr:last-child > * { border-bottom: 0; }
+.acct-table tbody tr:hover { background: #f8fafd; }
+.acct-name { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+.acct-username { max-width: 14em; overflow: hidden; text-overflow: ellipsis; }
+.acct-table tr.is-disabled .acct-username,
+.acct-table tr.is-disabled td { color: #8a94a3; }
+.acct-table tr.is-disabled .user-avatar { background: #a9b4c4; }
+.acct-tag { padding: 0 7px; border-radius: 999px; background: #eef2f6; color: #5b6777; font-size: 12px; font-weight: 500; line-height: 20px; }
+.acct-tag.is-self { background: var(--primary-soft); color: var(--primary); }
+.acct-state { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.acct-state::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.acct-state.is-on { color: #3f7a63; }
+.acct-state.is-off { color: #8a94a3; }
+.acct-state.is-warn { color: #8a6327; }
+.acct-table .acct-time { color: #55606f; font-variant-numeric: tabular-nums; }
+/* 不换行：窄屏时整张表横向滚动，行高不变 */
+.acct-actions { display: flex; align-items: center; gap: 14px; }
+.acct-page .mg-text-button.acct-danger { color: #a65050; }
+.acct-empty { padding: 14px 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; line-height: 1.7; }
+
+.acct-setting { padding: 14px 16px; }
+.acct-switch { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.acct-switch input { flex-shrink: 0; width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--primary); cursor: pointer; }
+.acct-switch strong { display: block; font-size: 14px; font-weight: 600; }
+.acct-switch small { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.acct-page > .mg-info { margin-top: 0; }
+
+/* -- 新建账号对话框里的角色 ---------------------------------------------------------------- */
+.acct-role { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.acct-role legend { margin-bottom: 6px; padding: 0; color: #475569; font-size: 13px; font-weight: 600; line-height: 1.5; }
+.acct-role label { display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border: 1px solid rgba(148, 163, 184, .45); border-radius: 10px; background: #f8fafc; cursor: pointer; }
+.acct-role label.is-checked { border-color: #9db8e6; background: #f2f7ff; }
+.acct-role input { flex-shrink: 0; width: 15px; height: 15px; margin: 3px 0 0; accent-color: var(--primary); }
+.acct-role strong { display: block; font-size: 14px; font-weight: 600; }
+.acct-role small { display: block; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.acct-role:disabled label { cursor: not-allowed; opacity: .6; }
+
+.btn.acct-remove { border-color: #e9c3bd; background: #fff3f1; color: #a2443c; }
+.btn.acct-remove:hover:not(:disabled) { border-color: #dfa9a3; background: #fde8e4; }
+
+@media (max-width: 520px) {
+  .acct-role { grid-template-columns: minmax(0, 1fr); }
+}

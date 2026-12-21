@@ -78,7 +78,7 @@ async function mockApi(page: Page, seeded: Row[] = seed()) {
 }
 
 async function openHistory(page: Page) {
-  await page.goto('/')
+  await page.goto('/?view=search')
   const toggle = page.getByRole('button', { name: '展开导航', exact: true })
   if (await toggle.isVisible()) await toggle.click()
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^入库任务/ }).click()

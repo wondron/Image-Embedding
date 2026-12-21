@@ -71,7 +71,7 @@ test.beforeEach(async ({ page }) => {
       headers: { 'access-control-allow-origin': '*' },
       body: png,
     }))
-  await page.goto('/')
+  await page.goto('/?view=search')
   await page.getByRole('button', { name: '现网 Global', exact: true }).click()
 })
 

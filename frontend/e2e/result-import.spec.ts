@@ -132,7 +132,7 @@ async function mockApi(page: Page) {
 }
 
 async function searchGlobal(page: Page) {
-  await page.goto('/')
+  await page.goto('/?view=search')
   await page.getByRole('button', { name: '现网 Global', exact: true }).click()
   await page.getByRole('button', { name: '图片链接', exact: true }).click()
   await page.getByLabel('图片地址').fill('https://img.test/query.png')

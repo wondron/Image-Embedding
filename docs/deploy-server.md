@@ -38,7 +38,7 @@ Nacos 的开关、地址、namespace、账号是写在 `docker-compose.server.ym
   - PostgreSQL 5432
   - Qdrant 6333（REST）**和 6334（gRPC）**：`QDRANT_CONFIG.prefer_grpc` 默认 true，大部分请求走 6334；只开放 6333 时把它设为 false
   - OSS 443
-- 入站只对需要的来源开放 8320：接口没有鉴权，能访问到就能入库、删除。
+- 入站只对需要的来源开放 8320：接口没有鉴权，能访问到就能入库、删除。前端页面的登录只管谁能打开页面（账号保存在各自的浏览器里），不保护接口。
 
 ## 3. 远程服务准备
 

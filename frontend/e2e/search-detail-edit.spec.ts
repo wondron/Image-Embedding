@@ -118,7 +118,7 @@ async function mockApi(page: Page, { count = 2 } = {}) {
 }
 
 async function searchByUrl(page: Page) {
-  await page.goto('/')
+  await page.goto('/?view=search')
   await page.getByRole('button', { name: '图片链接', exact: true }).click()
   await page.getByLabel('图片地址').fill('https://cdn.test/query.png')
   await page.getByRole('button', { name: '开始搜索', exact: true }).click()

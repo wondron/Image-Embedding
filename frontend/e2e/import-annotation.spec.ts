@@ -108,7 +108,7 @@ async function formFields(request: Request): Promise<IndexCall> {
 }
 
 async function openImport(page: Page) {
-  await page.goto('/')
+  await page.goto('/?view=search')
   const toggle = page.getByRole('button', { name: '展开导航', exact: true })
   if (await toggle.isVisible()) await toggle.click()
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^上传与导入/ }).click()

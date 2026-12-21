@@ -65,7 +65,7 @@ async function mockApi(page: Page, { hits = [] as unknown[], predict = null as u
 }
 
 async function searchByUrl(page: Page, target: '自建库' | '现网 Global' = '自建库') {
-  await page.goto('/')
+  await page.goto('/?view=search')
   if (target !== '自建库') await page.getByRole('button', { name: target, exact: true }).click()
   await page.getByRole('button', { name: '图片链接', exact: true }).click()
   await page.getByLabel('图片地址').fill('https://cdn.test/query.png')
@@ -138,7 +138,7 @@ test('自建库图片的存储地址打不开：列表用后端读出的缩略�
 
 test('现网 Global 可设置返回数量：单张链接放在 JSON 里，批量文件放在 query 里；自建库不显示', async ({ page }) => {
   await mockApi(page, { predict: { trace_id: 't', result: [] } })
-  await page.goto('/')
+  await page.goto('/?view=search')
   const control = page.getByRole('group', { name: '返回数量' })
   await expect(control).toHaveCount(0)  // 自建库: top_k / score_threshold only
 

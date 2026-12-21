@@ -164,7 +164,7 @@ async function mockApi(
 }
 
 async function openTools(page: Page) {
-  await page.goto('/')
+  await page.goto('/?view=search')
   const toggle = page.getByRole('button', { name: '展开导航', exact: true })
   if (await toggle.isVisible()) await toggle.click()
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '模型工具' }).click()
@@ -181,7 +181,7 @@ function pixel(page: Page, label: string, x: number, y: number) {
 
 test('目标检测：模型工具在图搜图下面；按 caption 和阈值调用 GroundingDINO，框画在原图上', async ({ page }) => {
   const calls = await mockApi(page)
-  await page.goto('/')
+  await page.goto('/?view=search')
   const items = page.getByRole('navigation', { name: '主导航' }).locator('.nav-item')
   await expect(items.nth(0)).toHaveAccessibleName('图搜图')
   await expect(items.nth(1)).toHaveAccessibleName('模型工具')
@@ -228,9 +228,10 @@ test('目标检测：模型工具在图搜图下面；按 caption 和阈值调�
   // another image: the results of this one go
   await controls.getByLabel('选择图片', { exact: true }).setInputFiles({ ...query, name: 'other.png' })
   await expect(result).toContainText('还没有目标检测结果')
-  // leaving the page drops its parameters from the URL
+  // 离开这个页面，它自己的参数从地址里去掉（?view= 换成新页面的）
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '图搜图' }).click()
-  await expect(page).not.toHaveURL(/[?&](view|tool)=/)
+  await expect(page).toHaveURL(/[?&]view=search(&|$)/)
+  await expect(page).not.toHaveURL(/[?&]tool=/)
 })
 
 test('图像分割：只要 mask（output_vis=false），在浏览器里叠加、描轮廓、抠图和并排', async ({ page }) => {

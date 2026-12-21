@@ -1,0 +1,83 @@
+/*
+ * 登录、注册、修改密码的表单，和顶栏的账号菜单。
+ * 全局样式（styles.css）在它后面加载：要盖过全局规则的地方都用两个类的选择器，不靠先后顺序。
+ */
+
+/* -- 表单 ---------------------------------------------------------------------------------- */
+.auth-form { display: grid; gap: 16px; }
+.auth-field { display: grid; gap: 6px; min-width: 0; }
+.auth-field > label { color: #475569; font-size: 13px; font-weight: 600; line-height: 1.5; }
+.auth-field .input { min-height: 40px; }
+.auth-field .input[aria-invalid='true'] { border-color: #dfa9a3; background: #fff8f7; }
+.auth-field .input[aria-invalid='true']:focus { box-shadow: 0 0 0 3px rgba(196, 102, 92, .14); }
+.auth-field .auth-field-error { color: #a65050; font-size: 13px; line-height: 1.6; }
+.auth-field .auth-field-hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
+
+.auth-password { position: relative; }
+.auth-password .input { padding-right: 44px; }
+/* Edge 自带一个显示密码的按钮：这里已经有了，不要两个 */
+.auth-password .input::-ms-reveal,
+.auth-password .input::-ms-clear { display: none; }
+.auth-password-toggle { position: absolute; top: 50%; right: 5px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; color: #7b8899; transform: translateY(-50%); }
+.auth-password-toggle:hover:not(:disabled) { color: var(--primary); background: #eff4fb; }
+.auth-field .auth-caps { color: #8a6327; font-size: 12px; line-height: 1.6; }
+
+.auth-field .auth-strength { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.auth-strength-bar { display: inline-grid; flex-shrink: 0; grid-template-columns: repeat(3, 18px); gap: 3px; }
+.auth-strength-bar i { height: 4px; border-radius: 2px; background: #e2e8f0; }
+.auth-strength.is-weak .auth-strength-bar i:nth-child(1) { background: #d48a7c; }
+.auth-strength.is-fair .auth-strength-bar i:nth-child(-n + 2) { background: #d6ad5c; }
+.auth-strength.is-strong .auth-strength-bar i { background: #68a488; }
+
+.auth-banner.is-error,
+.auth-banner.is-info { margin: 0; padding: 9px 12px; border: 1px solid; border-radius: 10px; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.auth-banner.is-error { border-color: #ecc9c4; background: #fff7f5; color: #9c4a43; }
+.auth-banner.is-info { border-color: #cfe0ff; background: #f2f7ff; color: #2c56a0; }
+
+.auth-check { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 1px 8px; color: #334155; font-size: 14px; cursor: pointer; }
+.auth-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); cursor: pointer; }
+.auth-check small { grid-column: 2; color: var(--muted); font-size: 12px; }
+
+.btn.auth-submit { width: 100%; min-height: 42px; border-color: var(--primary); background: var(--primary); color: #fff; font-size: 15px; }
+.btn.auth-submit:hover:not(:disabled) { border-color: var(--primary-hover); background: var(--primary-hover); }
+.btn.auth-submit:focus-visible { box-shadow: 0 0 0 3px rgba(44, 86, 160, .32); }
+
+.auth-form .auth-switch { color: var(--muted); font-size: 13px; line-height: 1.7; text-align: center; }
+.auth-form .text-button { padding: 0 2px; font-size: 13px; font-weight: 600; }
+.auth-form .text-button:hover:not(:disabled) { text-decoration: underline; }
+.auth-form .auth-note { color: var(--muted); font-size: 12px; line-height: 1.7; }
+.auth-options { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.auth-options .text-button { flex-shrink: 0; line-height: 1.6; }
+.auth-form .auth-forgot { padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: #f8fafc; color: #475569; font-size: 13px; line-height: 1.7; }
+
+/* -- 对话框里的表单（修改密码、账号管理） -------------------------------------------------- */
+.settings-content.auth-dialog-form { display: grid; gap: 14px; }
+.settings-content.auth-dialog-form > p { margin: 0; }
+.settings-content.auth-dialog-form > .dialog-actions { margin-top: 8px; }
+
+/* -- 顶栏的账号菜单 ------------------------------------------------------------------------ */
+.user-menu { position: relative; }
+.user-menu-trigger { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 8px 0 4px; border: 1px solid transparent; border-radius: 999px; color: #374151; font-size: 13px; font-weight: 600; }
+.user-menu-trigger:hover,
+.user-menu-trigger[aria-expanded='true'] { border-color: #dbe5f3; background: #eff4fb; color: var(--primary); }
+.user-avatar { display: grid; flex-shrink: 0; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 12px; font-weight: 700; line-height: 1; }
+.user-menu-name { max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 还在用初始密码：一个小点，菜单里写明是什么 */
+.user-menu-dot { width: 7px; height: 7px; border-radius: 50%; background: #d9a441; }
+
+.user-menu-list { position: absolute; top: calc(100% + 8px); right: 0; z-index: 5; display: grid; gap: 2px; width: max-content; min-width: 212px; max-width: min(300px, calc(100vw - 24px)); padding: 6px; border: 1px solid rgba(22, 26, 29, .1); border-radius: 12px; background: #fff; box-shadow: 0 14px 36px rgba(15, 23, 42, .14), 0 3px 10px rgba(15, 23, 42, .08); }
+.user-menu-who { display: grid; gap: 1px; margin-bottom: 4px; padding: 7px 10px 10px; border-bottom: 1px solid var(--border); }
+.user-menu-who strong { color: var(--text); font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+.user-menu-who span { color: var(--muted); font-size: 12px; }
+.user-menu-list [role='menuitem'] { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 10px; border-radius: 8px; color: #2a2f36; font-size: 14px; text-align: left; white-space: nowrap; }
+.user-menu-list [role='menuitem']:hover,
+.user-menu-list [role='menuitem']:focus-visible { background: var(--hover); }
+.user-menu-list [role='menuitem']:focus-visible { outline-offset: -2px; }
+.user-menu-list [role='menuitem'] svg { color: #7b8899; }
+.user-menu-list [role='menuitem'] em { margin-left: auto; padding: 1px 7px; border-radius: 999px; background: #fdf3df; color: #8a6327; font-size: 12px; font-style: normal; }
+.user-menu-rule { height: 1px; margin: 4px 0; background: var(--border); }
+
+@media (max-width: 760px) {
+  .user-menu-name { display: none; }
+  .user-menu-trigger { padding-right: 6px; }
+}

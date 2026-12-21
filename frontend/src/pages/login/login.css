@@ -1,0 +1,83 @@
+/*
+ * 登录页：左边是说明和图库示意图，右边是表单；窄屏时表单在上，说明在下。
+ * html / body / #root 不滚动，所以这一页自己滚。
+ */
+.login-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(400px, .85fr);
+  grid-template-rows: auto 1fr;
+  grid-template-areas: 'brand main' 'showcase main';
+  height: 100dvh;
+  overflow-y: auto;
+  background: linear-gradient(165deg, #edf2f9 0%, #f6f7f8 58%);
+  color: var(--text);
+}
+
+.login-brand { grid-area: brand; display: flex; align-items: center; gap: 11px; padding: 28px clamp(24px, 5vw, 64px) 0; }
+.login-brand-mark { flex-shrink: 0; width: 36px; height: 36px; }
+.login-brand b { display: block; font-size: 17px; font-weight: 700; line-height: 1.3; }
+.login-brand small { display: block; color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+/* 全局的 main 有自己的内边距和滚动，这里是另一种版面 */
+.login-main { grid-area: main; display: grid; flex: none; place-items: center; width: auto; min-height: 0; padding: 40px 24px; overflow: visible; border-left: 1px solid var(--border); background: #fff; }
+.login-card { width: 100%; max-width: 364px; }
+.login-card h1 { font-size: 26px; font-weight: 700; line-height: 1.3; }
+.login-card .login-lead { margin: 6px 0 26px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+
+.login-showcase { grid-area: showcase; display: flex; flex-direction: column; justify-content: center; gap: 36px; min-width: 0; padding: 32px clamp(24px, 5vw, 64px) 56px; }
+.login-pitch { max-width: 30em; }
+.login-pitch .login-headline { color: #1c2633; font-size: clamp(24px, 2.5vw, 32px); font-weight: 700; line-height: 1.4; }
+/* 一句话要换行时，在逗号那里换 */
+.login-headline span { display: inline-block; }
+.login-pitch p + p { margin-top: 12px; color: #55606f; font-size: 15px; line-height: 1.8; }
+
+/* -- 图库示意图 ---------------------------------------------------------------------------- */
+.mosaic { display: grid; grid-template-columns: clamp(64px, 9vw, 104px) minmax(0, 1fr); align-items: start; gap: clamp(22px, 3.4vw, 44px); width: 100%; max-width: 620px; }
+.mosaic-query,
+.mosaic-library { display: grid; gap: 10px; min-width: 0; }
+.mosaic-query > span,
+.mosaic-library > span { color: #6b7686; font-size: 12px; line-height: 1.5; }
+.mosaic-query { position: relative; }
+/* 查询图到图库的那条线 */
+.mosaic-query::after { content: ''; position: absolute; top: clamp(32px, 4.5vw, 52px); left: 100%; width: clamp(22px, 3.4vw, 44px); border-top: 1.5px dashed #9db3d6; }
+.mosaic-query .mosaic-tile { box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px var(--primary); }
+
+.mosaic-grid { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: clamp(5px, .8vw, 9px); }
+/* 一张俯拍的盘子：台面、白盘、盘里的东西 */
+.mosaic-tile {
+  position: relative;
+  display: block;
+  aspect-ratio: 1;
+  border-radius: 22%;
+  background:
+    radial-gradient(circle at 50% 50%, var(--food) 0 27%, #fff 28.5% 45%, transparent 46.5%),
+    #e3e9f1;
+}
+.mosaic-grid > .mosaic-tile:nth-child(3n) { background-color: #e9ece6; }
+.mosaic-grid > .mosaic-tile:nth-child(4n + 1) { background-color: #ece8e4; }
+/* 扫过以后，不像的退到后面去 */
+.mosaic-grid > .mosaic-tile:not(.is-match) { opacity: .5; animation: mosaic-recede .5s ease-out both; animation-delay: calc(.5s + var(--col) * .17s); }
+.mosaic-tile.is-match { z-index: 1; }
+.mosaic-tile.is-match::after { content: ''; position: absolute; inset: -4px; border: 2px solid var(--primary); border-radius: 26%; animation: mosaic-hit .35s ease-out both; animation-delay: calc(.5s + var(--col) * .17s); }
+.mosaic-tile.is-match b { position: absolute; top: -10px; right: -14px; z-index: 1; padding: 1px 6px; border: 1.5px solid #fff; border-radius: 999px; background: var(--primary); color: #fff; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 16px; animation: mosaic-hit .35s ease-out both; animation-delay: calc(.62s + var(--col) * .17s); }
+.mosaic-scan { position: absolute; top: -6px; bottom: -6px; left: 0; width: 16%; border-right: 1.5px solid rgba(44, 86, 160, .55); background: linear-gradient(90deg, rgba(44, 86, 160, 0), rgba(44, 86, 160, .16)); opacity: 0; pointer-events: none; animation: mosaic-scan 1.5s cubic-bezier(.45, .05, .55, .95) .35s both; }
+
+@keyframes mosaic-scan {
+  0% { left: -16%; opacity: 0; }
+  8%, 90% { opacity: 1; }
+  100% { left: 100%; opacity: 0; }
+}
+@keyframes mosaic-recede { from { opacity: 1; } }
+@keyframes mosaic-hit { from { opacity: 0; } }
+
+@media (max-width: 860px) {
+  .login-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: 'brand' 'main' 'showcase'; background: #fff; }
+  .login-brand { padding: 22px 24px 0; }
+  .login-main { padding: 28px 24px 36px; border-left: 0; }
+  .login-showcase { justify-content: flex-start; gap: 24px; padding: 32px 24px 44px; border-top: 1px solid var(--border); background: linear-gradient(165deg, #edf2f9 0%, #f6f7f8 70%); }
+}
+@media (max-width: 480px) {
+  .mosaic { grid-template-columns: 56px minmax(0, 1fr); gap: 18px; }
+  .mosaic-query::after { top: 28px; width: 18px; }
+  .mosaic-tile.is-match b { top: -9px; right: -11px; padding: 0 4px; font-size: 10px; line-height: 14px; }
+}

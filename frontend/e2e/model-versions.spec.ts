@@ -103,7 +103,7 @@ async function mockApi(page: Page, { stalled = false, catchUpMax = 200 } = {}) {
 }
 
 async function openModels(page: Page) {
-  await page.goto('/')
+  await page.goto('/?view=search')
   const toggle = page.getByRole('button', { name: '展开导航', exact: true })
   if (await toggle.isVisible()) await toggle.click()
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '模型版本' }).click()

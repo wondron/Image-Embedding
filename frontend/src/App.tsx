@@ -3,7 +3,7 @@ import {
   Layers3, ArrowDownToLine, ArrowLeft, ArrowRight, Check, CheckCircle2, ChefHat,
   CircleHelp, CloudUpload, Cpu, Database, FolderOpen, ImageIcon, Images, LayoutGrid, List, Link2, PanelLeftClose, PanelLeftOpen,
   ListFilter, ListTree, LoaderCircle, Menu, ScanLine, Search, Settings2, ShieldCheck, SlidersHorizontal,
-  Tags, Upload, UploadCloud, Workflow, Wrench, X,
+  Tags, Upload, UploadCloud, UserRound, UsersRound, Workflow, Wrench, X,
 } from 'lucide-react'
 import { ManagementViews, type ManagementView } from './components/ManagementViews'
 import { EnumConfigPage } from './pages/enums'
@@ -12,6 +12,9 @@ import type { AutoToolStart } from './features/model-tools'
 import { CategoryConfigPage } from './pages/categories'
 import { ModelVersionsPage } from './pages/models'
 import { ConsistencyPage } from './pages/consistency'
+import { AccountsPage } from './pages/accounts'
+import { UserMenu, useAuth } from './features/auth'
+import { isAdmin } from './entities/account'
 import { Dialog } from './components/Dialog'
 import { BatchSearchPanel, type BatchSearchRequest, type BatchSearchResult } from './components/BatchSearchPanel'
 import { DownloadDialog } from './components/DownloadDialog'
@@ -52,7 +55,7 @@ import {
 import { SearchNumControl, SEARCH_NUM_DEFAULT, type CountRange } from './features/search-num'
 
 /** 'tools': 模型工具, the backend's diagnostic model tools (POST /api/tools/gdino, /segment, /recipe, /auto-search/*). */
-type View = 'search' | 'tools' | ManagementView
+type View = 'search' | 'tools' | ManagementView | 'accounts'
 /**
  * 自建库 (POST /api/search), 现网 Global (POST /api/search/global/*), 业务搜图 (POST /api/search/auto/*:
  * 自建库 with the whole image, then with its GroundingDINO regions + 菜谱识别 of them, Global 兜底).
@@ -94,10 +97,14 @@ const navigation = [
   { key: 'models' as const, name: '模型版本', icon: Cpu, description: '换模型：生成向量、切换与回滚' },
   // Whether PostgreSQL, Qdrant, the object storage and the model versions agree (?view=consistency)
   { key: 'consistency' as const, name: '数据核对', icon: ShieldCheck, description: 'PostgreSQL、Qdrant、对象存储与模型版本是否一致' },
+  // 这个浏览器里的登录账号（?view=accounts）；只有管理员看得到、进得去
+  { key: 'accounts' as const, name: '账号管理', icon: UsersRound, description: '登录账号：新建、停用与重置密码' },
 ]
+/** 登录后先进的页面；地址里不带 ?view= 时就是它。 */
+const DEFAULT_VIEW: View = 'library'
 /**
- * Views that are wired to the API and can be opened by URL (?view=<key>) → the parameter that selects
- * an item in them (数据核对 has none; its entry only keeps ?view=consistency).
+ * 页面 → 地址里选中它里面某一项的参数（?enum=、?category=）；切到别的页面时把这些参数去掉。
+ * 数据核对没有这样的参数，它的那一项只是占位。每个页面本身都能用 ?view=<key> 打开。
  */
 const linkedViews: Readonly<Record<string, string>> = { tools: 'tool', enums: 'enum', categories: 'category', scenes: 'scene', models: 'model', consistency: 'check' }
 const pageSize = 12
@@ -194,16 +201,20 @@ function ResultTable({ items, onDetail, onDownload, downloading, selected, onTog
   </table></div>
 }
 
-function initialView(): View {
+/** 地址里 ?view= 指的页面；没有或不认识（「账号管理」对不是管理员的人也算）时是默认页。 */
+function initialView(admin: boolean): View {
   try {
     const requested = new URLSearchParams(window.location.search).get('view')
-    if (requested === 'tools' || requested === 'enums' || requested === 'categories' || requested === 'scenes' || requested === 'models' || requested === 'consistency') return requested // the keys of linkedViews
+    const found = navigation.find(item => item.key === requested)
+    if (found && (found.key !== 'accounts' || admin)) return found.key
   } catch { /* keep the default view */ }
-  return 'search'
+  return DEFAULT_VIEW
 }
 
 export default function App() {
-  const [view, setView] = useState<View>(initialView)
+  const { user } = useAuth()
+  const admin = isAdmin(user)
+  const [view, setView] = useState<View>(() => initialView(admin))
   const [mobileNav, setMobileNav] = useState(false)
   const [navCollapsed, setNavCollapsed] = useState(false)
   const [mode, setMode] = useState<'file' | 'url'>('file')
@@ -383,7 +394,8 @@ export default function App() {
     setToolsQuery(NO_TOOLS_QUERY)
     try {
       const url = new URL(window.location.href)
-      if (linkedViews[next]) url.searchParams.set('view', next)
+      // 每个页面都能用地址打开，刷新后还在原来那一页；默认页不带参数
+      if (next !== DEFAULT_VIEW) url.searchParams.set('view', next)
       else url.searchParams.delete('view')
       if (next !== 'scenes') url.searchParams.delete('sceneTab')
       // Each linked view owns one parameter (?enum=, ?category=); drop the ones of the other views.
@@ -518,6 +530,11 @@ export default function App() {
     ? { code: response.scene, name: sceneCatalog.data?.scenes.find(entry => entry.code === response.scene)?.name ?? response.scene }
     : null
   const pageInfo = navigation.find(item => item.key === view)!
+  // 正在「账号管理」里时被取消了管理员：回到默认页
+  useEffect(() => {
+    if (view === 'accounts' && !admin) navigate(DEFAULT_VIEW)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- navigate 每次渲染都是新的，只看这两个值
+  }, [view, admin])
   const inputReady = mode === 'file' ? Boolean(file) : Boolean(safeHttpUrl(url.trim()))
   const queryImageUrl = mode === 'url' ? safeHttpUrl(url.trim()) : null
   const waitingForResults = busy || (queryKind === 'batch' && batchRunning && !searched)
@@ -620,8 +637,9 @@ export default function App() {
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
       <div className="sidebar-heading"><span>导航</span><button className="icon-button collapse-navigation" aria-label={navCollapsed ? '展开侧栏' : '收起侧栏'} title={navCollapsed ? '展开侧栏' : '收起侧栏'} aria-expanded={!navCollapsed} onClick={() => setNavCollapsed(value => !value)}>{navCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button></div>
       <nav aria-label="主导航"><span className="nav-group-label">图像检索</span>
-        {navigation.map(({ key, icon: Icon, name }) => <div key={key}>
+        {navigation.filter(item => item.key !== 'accounts' || admin).map(({ key, icon: Icon, name }) => <div key={key}>
           {key === 'library' && <span className="nav-group-label nav-group-second">数据管理</span>}
+          {key === 'accounts' && <span className="nav-group-label nav-group-second">系统</span>}
           <button className={`nav-item ${view === key ? 'active' : ''}`} onClick={() => navigate(key)} aria-label={name} title={name} aria-current={view === key ? 'page' : undefined}>
             <span className="nav-icon"><Icon size={16} strokeWidth={1.6} /></span><span className="nav-label">{name}</span>
           </button>
@@ -633,9 +651,10 @@ export default function App() {
       </div>
     </aside>
 
-    <div className="main-shell"><header className="topbar"><div className="topbar-left"><button className="icon-button mobile-menu" aria-label="展开导航" onClick={() => setMobileNav(true)}><Menu size={20} /></button><div className="topbar-title"><h1>{pageInfo.name}</h1><span>食材图像管理 / {pageInfo.description}</span></div></div><div className="topbar-actions"><button className="icon-button" title="使用说明" aria-label="使用说明" onClick={() => setHelpOpen(true)}><CircleHelp size={17} /></button><button className="icon-button" title="连接设置" aria-label="连接设置" disabled={batchRunning} onClick={() => { setApiDraft(apiBase); setSettingsOpen(true) }}><Settings2 size={17} /></button></div></header>
+    <div className="main-shell"><header className="topbar"><div className="topbar-left"><button className="icon-button mobile-menu" aria-label="展开导航" onClick={() => setMobileNav(true)}><Menu size={20} /></button><div className="topbar-title"><h1>{pageInfo.name}</h1><span>食材图像管理 / {pageInfo.description}</span></div></div><div className="topbar-actions"><button className="icon-button" title="使用说明" aria-label="使用说明" onClick={() => setHelpOpen(true)}><CircleHelp size={17} /></button><button className="icon-button" title="连接设置" aria-label="连接设置" disabled={batchRunning} onClick={() => { setApiDraft(apiBase); setSettingsOpen(true) }}><Settings2 size={17} /></button><UserMenu onOpenAccounts={admin ? () => navigate('accounts') : undefined} /></div></header>
     <main className={view === 'search' ? 'search-page' : view === 'library' ? 'management-page library-page' : view === 'import' ? 'management-page import-page' : 'management-page'}>
-      {view !== 'search' && view !== 'tools' && view !== 'enums' && view !== 'categories' && view !== 'scenes' && view !== 'models' && view !== 'consistency' && <ManagementViews view={view} onNavigate={navigate} apiBase={apiBase} />}
+      {view !== 'search' && view !== 'tools' && view !== 'enums' && view !== 'categories' && view !== 'scenes' && view !== 'models' && view !== 'consistency' && view !== 'accounts' && <ManagementViews view={view} onNavigate={navigate} apiBase={apiBase} />}
+      {view === 'accounts' && admin && <AccountsPage />}
       {view === 'tools' && <ToolsPage apiBase={apiBase} initialFile={toolsQuery.file} initialLink={toolsQuery.link} initialAuto={toolsQuery.auto} />}
       {view === 'enums' && <EnumConfigPage apiBase={apiBase} />}
       {view === 'models' && <ModelVersionsPage apiBase={apiBase} />}
@@ -791,7 +810,7 @@ export default function App() {
     />}
     {downloadItems && <DownloadDialog items={downloadItems} apiBase={apiBase} onClose={() => setDownloadItems(null)} />}
     {settingsOpen && <Dialog title="搜索服务连接" onClose={() => setSettingsOpen(false)}><div className="settings-content"><p>连接现有的图像搜索服务。留空时使用当前站点的接口。</p><label htmlFor="api-base">服务地址</label><input className="input" id="api-base" type="url" placeholder="默认使用站点 /api" value={apiDraft} onChange={event => setApiDraft(event.target.value)} /><small>例如 http://127.0.0.1:8320，不包含 /api 路径。跨域连接需服务端允许访问。</small>{apiDraft.trim() && !safeHttpUrl(apiDraft.trim()) && <p className="inline-error">请输入 HTTP 或 HTTPS 地址。</p>}<div className="connection-info"><span className={`status-dot ${connection}`} />{connection === 'online' ? '接口可连接' : connection === 'checking' ? '正在检查连接…' : '当前未连接，请检查服务地址与后端运行状态'}<button className="text-button" onClick={() => void checkConnection()}>重新检查</button></div><div className="dialog-actions"><button className="btn btn-secondary" onClick={() => setSettingsOpen(false)}>取消</button><button className="btn btn-primary" disabled={Boolean(apiDraft.trim() && !safeHttpUrl(apiDraft.trim()))} onClick={saveSettings}><Check size={16} />保存连接</button></div></div></Dialog>}
-    {helpOpen && <Dialog title="开始使用食图" onClose={() => setHelpOpen(false)}><div className="help-content"><div><Search size={21} /><section><h3>以图搜图</h3><p>上传图片或输入可公开访问的图片直链，在自建库中检索。默认场景为「通用」（general）；可切换场景与拒识阈值后点「开始搜索」。切到「现网 Global」时可设置返回数量（1–20 条）。现网 Global 的结果（含业务搜图的 Global 兜底）可以直接存进自建库：卡片上的上传按钮或详情里的「入库并标注」先填类别、标签等标注再入库，勾选多张后「入库所选」用同一份标注一起入库；服务端先取原图，原图取不到时按缩略图从大到小依次尝试，统一存成 JPEG，来源默认记为「外部图搜」；入库后卡片标「已入库」，可在详情里继续编辑标注。「批量搜索」对队列里的每张图使用所选的搜索目标：自建库走多图搜索接口（一次请求多张，共用场景和阈值），改了目标、场景或阈值后可「全部重新搜索」。「业务搜图」走给业务方的接口：先用整图查自建库；整图没有达到阈值的结果时，用 GroundingDINO 在查询图里检测到的区域分别查自建库（结果卡标「自建 · 区域」，详情里能看到是哪个区域），服务端开启菜谱识别时同时识别这些区域里的菜名（作为一条标「菜谱识别」的结果卡排在后面，没有图片）；都没有结果时可用现网 Global 兜底（结果卡标「Global」），返回数量对自建库和 Global 都生效。业务搜图的相似度阈值不随请求传：整图和区域各用服务端配置（AUTO_SEARCH_CONFIG）里的一个。想看一张图的每个检测框识别成了什么、菜谱阈值该设多少，用「模型工具 · 菜谱识别」；想看业务搜图的每一步用了什么参数、为什么有或没有结果、换个整图或区域阈值结果怎么变，点「调阈值看效果」打开「模型工具 · 业务搜图」，跑一遍后拖动两个阈值就能看到，不用重新调用。空库时请先去「上传与导入」入库（PG + S3），不以 FlyB 外搜兜底为完成标准。</p></section></div><div><ArrowDownToLine size={21} /><section><h3>查看与下载</h3><p>点击结果打开详情，勾选图片后可「批量下载」。一体机场景下结果会展示加热组与食物状态（缺字段显示「—」）。</p></section></div><div><FolderOpen size={21} /><section><h3>图库与入库</h3><p>图库按场景筛选（默认 general），缩略图使用 S3 https 地址。入库时可设置类别（取自「食材管理」的类别树）、标签、描述、食物标注、来源与许可；场景按所选类别的规则预览，和规则不同的勾选入库后写成人工纳入 / 排除。单张图片可单独标注。</p></section></div><div className="help-note">相似度仅在服务返回分数时展示；结果分别显示原始类别、场景标签和图片标签。场景标签未配置时显示「未映射」。</div></div></Dialog>}
+    {helpOpen && <Dialog title="开始使用食图" onClose={() => setHelpOpen(false)}><div className="help-content"><div><Search size={21} /><section><h3>以图搜图</h3><p>上传图片或输入可公开访问的图片直链，在自建库中检索。默认场景为「通用」（general）；可切换场景与拒识阈值后点「开始搜索」。切到「现网 Global」时可设置返回数量（1–20 条）。现网 Global 的结果（含业务搜图的 Global 兜底）可以直接存进自建库：卡片上的上传按钮或详情里的「入库并标注」先填类别、标签等标注再入库，勾选多张后「入库所选」用同一份标注一起入库；服务端先取原图，原图取不到时按缩略图从大到小依次尝试，统一存成 JPEG，来源默认记为「外部图搜」；入库后卡片标「已入库」，可在详情里继续编辑标注。「批量搜索」对队列里的每张图使用所选的搜索目标：自建库走多图搜索接口（一次请求多张，共用场景和阈值），改了目标、场景或阈值后可「全部重新搜索」。「业务搜图」走给业务方的接口：先用整图查自建库；整图没有达到阈值的结果时，用 GroundingDINO 在查询图里检测到的区域分别查自建库（结果卡标「自建 · 区域」，详情里能看到是哪个区域），服务端开启菜谱识别时同时识别这些区域里的菜名（作为一条标「菜谱识别」的结果卡排在后面，没有图片）；都没有结果时可用现网 Global 兜底（结果卡标「Global」），返回数量对自建库和 Global 都生效。业务搜图的相似度阈值不随请求传：整图和区域各用服务端配置（AUTO_SEARCH_CONFIG）里的一个。想看一张图的每个检测框识别成了什么、菜谱阈值该设多少，用「模型工具 · 菜谱识别」；想看业务搜图的每一步用了什么参数、为什么有或没有结果、换个整图或区域阈值结果怎么变，点「调阈值看效果」打开「模型工具 · 业务搜图」，跑一遍后拖动两个阈值就能看到，不用重新调用。空库时请先去「上传与导入」入库（PG + S3），不以 FlyB 外搜兜底为完成标准。</p></section></div><div><ArrowDownToLine size={21} /><section><h3>查看与下载</h3><p>点击结果打开详情，勾选图片后可「批量下载」。一体机场景下结果会展示加热组与食物状态（缺字段显示「—」）。</p></section></div><div><FolderOpen size={21} /><section><h3>图库与入库</h3><p>图库按场景筛选（默认 general），缩略图使用 S3 https 地址。入库时可设置类别（取自「食材管理」的类别树）、标签、描述、食物标注、来源与许可；场景按所选类别的规则预览，和规则不同的勾选入库后写成人工纳入 / 排除。单张图片可单独标注。</p></section></div><div><UserRound size={21} /><section><h3>账号与登录</h3><p>进入页面需要先登录，登录后先打开「图片数据」。右上角的账号菜单里可以修改密码、退出登录；管理员还能进「账号管理」新建账号、重置密码、停用或删除账号，以及开关登录页的注册。账号保存在当前浏览器里，换浏览器或清除网站数据后只剩内置管理员和初始密码；它管的是谁能打开页面，后端接口本身没有登录校验。</p></section></div><div className="help-note">相似度仅在服务返回分数时展示；结果分别显示原始类别、场景标签和图片标签。场景标签未配置时显示「未映射」。</div></div></Dialog>}
     {/* The one popup every page signals through notify() */}
     <StatusOverlay />
   </div></EnumCatalogProvider></SceneApiContext.Provider>

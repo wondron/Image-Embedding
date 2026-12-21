@@ -59,7 +59,7 @@ test('食物状态显示 /api/enums 里的中文名，没有中文名的取值�
     enums: route => route.fulfill({ json: { ok: true, enums: [foodStateEnum([...initialValues, thawed])] } }),
     items: [hit(1, 'thawed'), hit(2, 'raw'), hit(3, 'half_baked'), hit(4, null)],
   })
-  await page.goto('/')
+  await page.goto('/?view=search')
   await searchByUrl(page)
   const cards = page.locator('.result-card')
   await expect(cards).toHaveCount(4)
@@ -77,7 +77,7 @@ test('/api/enums 读取失败时食物状态仍按原始取值显示', async ({ 
     items: [hit(1, 'thawed'), hit(2, 'raw')],
   })
   const enumsAnswered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/enums')
-  await page.goto('/')
+  await page.goto('/?view=search')
   await enumsAnswered
   await searchByUrl(page)
   const cards = page.locator('.result-card')
@@ -101,7 +101,7 @@ test('在枚举配置页追加取值后，其他页面立即显示新取值的�
     },
     items: [hit(1, 'thawed')],
   })
-  await page.goto('/')
+  await page.goto('/?view=search')
   await searchByUrl(page)
   const card = page.locator('.result-card').first()
   await expect(card).toContainText('状态 thawed')

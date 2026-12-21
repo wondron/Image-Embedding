@@ -1,4 +1,5 @@
 import { defineConfig } from '@playwright/test'
+import { APP_ORIGIN, signedInState } from './e2e/auth'
 
 export default defineConfig({
   testDir: './e2e',
@@ -9,7 +10,9 @@ export default defineConfig({
   reporter: 'list',
   outputDir: './test-results',
   use: {
-    baseURL: 'http://127.0.0.1:5173',
+    baseURL: APP_ORIGIN,
+    // 页面要登录才进得去：各个 spec 默认以内置管理员登录着。测登录页的 spec 自己换成没登录的状态（e2e/auth.ts）
+    storageState: signedInState(),
     channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL || 'chrome',
     viewport: { width: 1440, height: 1000 },
     trace: 'retain-on-failure',
@@ -17,7 +20,7 @@ export default defineConfig({
   },
   webServer: {
     command: 'npm run dev -- --host 127.0.0.1',
-    url: 'http://127.0.0.1:5173',
+    url: APP_ORIGIN,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
   },

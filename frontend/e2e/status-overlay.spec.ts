@@ -30,7 +30,7 @@ async function mockBackend(page: Page, { sourceRefuses = false } = {}) {
 }
 
 async function searchOnce(page: Page) {
-  await page.goto('/')
+  await page.goto('/?view=search')
   await page.getByLabel('选择查询图片').setInputFiles({ name: 'query.png', mimeType: 'image/png', buffer: png })
   await page.getByRole('button', { name: '开始搜索', exact: true }).click()
   await expect(page.locator('.result-card')).toHaveCount(1)
@@ -101,7 +101,7 @@ test('对话框打开时轻提示显示在它上面，可以关掉，对话框�
 
 test('上传时不合格的图片逐条列在弹窗里，点空白处关闭', async ({ page }, info) => {
   await mockBackend(page)
-  await page.goto('/')
+  await page.goto('/?view=search')
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^上传与导入/ }).click()
   await page.getByLabel('选择待入库图片').setInputFiles([
     { name: 'tomato.png', mimeType: 'image/png', buffer: png },
@@ -118,7 +118,7 @@ test('上传时不合格的图片逐条列在弹窗里，点空白处关闭', as
 
 test('搜索页选错文件时用同一个弹窗提示', async ({ page }) => {
   await mockBackend(page)
-  await page.goto('/')
+  await page.goto('/?view=search')
   await page.getByLabel('选择查询图片').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
   await acknowledgeNotice(page, '请选择 JPG、PNG、WebP 或 BMP 格式的图片。', 'warn')
   await expect(page.getByRole('button', { name: '开始搜索', exact: true })).toBeDisabled()

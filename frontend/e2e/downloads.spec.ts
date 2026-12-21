@@ -47,7 +47,7 @@ test.beforeEach(async ({ page }) => {
   await page.route('https://download-fixture.test/**', route => route.fulfill({
     contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: png,
   }))
-  await page.goto('/')
+  await page.goto('/?view=search')
 })
 
 test('ZIP 包保留真实图片、来源清单与失败项，并可只重试失败图片', async ({ page }, info) => {
