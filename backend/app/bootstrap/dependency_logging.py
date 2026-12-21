@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import traceback
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -14,17 +13,10 @@ from urllib.parse import quote, quote_plus
 
 from app.clients.qdrant import QdrantConnection
 from app.core.config.settings import PostgresSettings
+from app.core.observability.redaction import redact_url_credentials
 
 _SETTINGS = {"POSTGRES_CONFIG": PostgresSettings, "QDRANT_CONFIG": QdrantConnection}
 _NAMES = {"POSTGRES_CONFIG": "PostgreSQL", "QDRANT_CONFIG": "Qdrant"}
-_URL_AUTH = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/]*@")
-_URL_SECRET = re.compile(r"(?i)([?&](?:api[_-]?key|token|access_token|password|secret)=)[^&\s\"'<>]*")
-
-
-def redact_url_credentials(text: str) -> str:
-    """遮盖 URL 里的账号密码（scheme://user:pass@）和 token、api_key 这类查询参数。"""
-    text = _URL_AUTH.sub(r"\1***@", text)
-    return _URL_SECRET.sub(r"\1***", text)
 
 
 def redact_text(text: str, config: Mapping[str, Any]) -> str:

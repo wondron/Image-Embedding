@@ -291,5 +291,133 @@ class NacosLayeringAndPollingTests(unittest.TestCase):
         self.assertIsNone(provider._thread)
 
 
+REMOTE = """
+POSTGRES_CONFIG: {host: pg.internal, port: 5432, user: image_emb, password: pg-secret, database: images}
+QDRANT_CONFIG: {url: "http://admin:url-secret@q.internal:6333", api_key: qdrant-secret, prefer_grpc: false}
+AUTO_SEARCH_CONFIG: {full_score_threshold: 0.75}
+"""
+LOCAL = """
+POSTGRES_CONFIG: {host: localhost, user: local, password: local-secret, database: images}
+QDRANT_CONFIG: {url: "http://127.0.0.1:6333", api_key: ""}
+AUTO_SEARCH_CONFIG: {full_score_threshold: 0.8, region_score_threshold: 0.8}
+"""
+WHERE = "server_addr=http://nacos.invalid:8848 | namespace=ns-test | group=test-group | data_ids=['main_food']"
+# 实际显示哪些参数由 constant.CONFIG_LOG_KEYS 定，随时会改；这里测的是怎么显示，用自己的一份
+LOG_KEYS = {
+    "POSTGRES_CONFIG": ("host", "port", "user", "password", "database"),
+    "QDRANT_CONFIG": ("url", "api_key", "prefer_grpc"),
+    "AUTO_SEARCH_CONFIG": ("full_score_threshold", "region_score_threshold"),
+    "RECONCILE_CONFIG": ("enabled",),
+}
+
+
+class NacosLogOutputTests(unittest.TestCase):
+    """日志里看得出连的是哪个 Nacos、读到了什么，而且从不带出凭证。"""
+
+    def setUp(self):
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.yaml_path = Path(temporary_directory.name) / "config.yaml"
+        self.yaml_path.write_text(LOCAL, encoding="utf-8")
+        platform_log = patch("app.core.config.nacos.show_text")
+        self.platform = platform_log.start()
+        self.addCleanup(platform_log.stop)
+        log_keys = patch("app.core.config.nacos.CONFIG_LOG_KEYS", LOG_KEYS)
+        log_keys.start()
+        self.addCleanup(log_keys.stop)
+
+    def provider(self, *results, **settings):
+        session = Mock(spec=requests.Session)
+        session.request.side_effect = list(results)
+        provider = NacosConfigProvider(nacos_settings(**settings), lambda nacos: NacosConfigClient(nacos, session))
+        self.addCleanup(provider.close)
+        return provider
+
+    def logged(self, action) -> list[str]:
+        """执行 action，返回它写的应用日志；两份日志都不能出现凭证。"""
+        self.platform.reset_mock()
+        with self.assertLogs("nacos", level="INFO") as logs:
+            action()
+        for text in [record.getMessage() for record in logs.records] + [str(call) for call in self.platform.call_args_list]:
+            for secret in ("pg-secret", "url-secret", "qdrant-secret", "local-secret", "token-secret"):
+                self.assertNotIn(secret, text)
+        return [record.getMessage() for record in logs.records]
+
+    def load(self, provider) -> list[str]:
+        return self.logged(lambda: provider.load(str(self.yaml_path)))
+
+    def test_success_names_the_server_then_lists_the_merged_parameters(self):
+        lines = self.load(self.provider(_response(REMOTE)))
+        self.assertEqual(lines[0], f"Nacos 配置加载成功 | {WHERE} | yaml_base=True")
+        self.assertIn(
+            "配置参数 | POSTGRES_CONFIG: host=pg.internal, port=5432, user=image_emb, password=***, database=images", lines
+        )
+        self.assertIn("配置参数 | QDRANT_CONFIG: url=http://***@q.internal:6333, api_key=***, prefer_grpc=False", lines)
+        # 列的是合并后的值：Nacos 没写的键来自本地 YAML
+        self.assertIn("配置参数 | AUTO_SEARCH_CONFIG: full_score_threshold=0.75, region_score_threshold=0.8", lines)
+        self.assertEqual(len(lines), 1 + len(LOG_KEYS))
+
+    def test_the_platform_log_gets_the_location_fields_and_one_parameter_record(self):
+        lines = self.load(self.provider(_response(REMOTE)))
+        loaded, parameters = self.platform.call_args_list
+        self.assertEqual(loaded.kwargs["server_addr"], "http://nacos.invalid:8848")
+        self.assertEqual((loaded.kwargs["namespace"], loaded.kwargs["group"]), ("ns-test", "test-group"))
+        for line in lines[1:]:
+            self.assertIn(line.removeprefix("配置参数 | "), parameters.args[0])
+
+    def test_fallback_names_the_unreachable_server_and_lists_the_yaml_parameters(self):
+        lines = self.load(self.provider(requests.Timeout("read timed out")))
+        self.assertEqual(lines[0], f"Nacos 不可用，使用 YAML | {WHERE} | error=Timeout: read timed out")
+        self.assertIn("nacos_status=fallback", lines[1])
+        self.assertIn("配置参数 | POSTGRES_CONFIG: host=localhost, user=local, password=***, database=images", lines)
+        self.assertIn("配置参数 | QDRANT_CONFIG: url=http://127.0.0.1:6333, api_key=", lines)  # 没填的密钥显示为空
+
+    def test_failure_text_carries_no_token_or_configuration_source(self):
+        url = "/nacos/v1/cs/configs?dataId=main_food&accessToken=token-secret"
+        failures = (
+            (requests.ConnectionError(f"Max retries exceeded with url: {url} (Caused by ...)"), "accessToken=*** (Caused by"),
+            # 不加引号的 @、! 和 * 开头的密码都是 YAML 语法错误，PyYAML 的说明里会有这一行或这个值
+            (_response("POSTGRES_CONFIG:\n  password: @pg-secret\n"), "ScannerError: YAML 第 2 行第 13 列有错"),
+            (_response("POSTGRES_CONFIG:\n  password: !pg-secret\n"), "ConstructorError: YAML 第 2 行第 13 列有错"),
+            (_response("POSTGRES_CONFIG:\n  password: *pg-secret\n"), "ComposerError: YAML 第 2 行第 13 列有错"),
+        )
+        for result, expected in failures:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, self.load(self.provider(result))[0])
+
+    def test_absent_and_malformed_sections_are_reported_without_failing(self):
+        self.yaml_path.write_text(
+            "POSTGRES_CONFIG: [pg-secret]\nQDRANT_CONFIG: {timeout: 30}\nAUTO_SEARCH_CONFIG:\n", encoding="utf-8"
+        )
+        lines = self.load(self.provider(enabled=False))
+        self.assertEqual(lines[1:], [
+            "配置参数 | POSTGRES_CONFIG: 格式不对，应为映射，实际是 list",
+            "配置参数 | QDRANT_CONFIG: 未配置",       # 有这一段，但要显示的几项都没写
+            "配置参数 | AUTO_SEARCH_CONFIG: 未配置",  # 只写了段名
+            "配置参数 | RECONCILE_CONFIG: 未配置",    # 没有这一段
+        ])
+
+    def test_polling_lists_the_parameters_again_only_when_a_configuration_is_applied(self):
+        provider = self.provider(
+            requests.Timeout("down"), _response(REMOTE), _response(REMOTE), _response("marker: rejected\n")
+        )
+        self.load(provider)
+        provider._stop_event = Mock()
+
+        def poll(accepted: bool) -> list[str]:
+            provider._stop_event.wait.side_effect = [False, True]
+            return self.logged(lambda: provider._poll_loop(Mock(return_value=accepted)))
+
+        recovered = poll(True)
+        self.assertEqual(recovered[:2], [f"Nacos 已可用，切换到远端配置 | {WHERE}", f"Nacos 配置更新已应用 | {WHERE}"])
+        self.assertTrue(recovered[2].startswith("配置参数 | POSTGRES_CONFIG: host=pg.internal"))
+        with self.assertNoLogs("nacos", level="INFO"):  # 没有变化的那次轮询什么都不写
+            provider._stop_event.wait.side_effect = [False, True]
+            provider._poll_loop(Mock())
+        rejected = poll(False)
+        self.assertEqual(rejected[-1], f"Nacos 配置更新被拒绝，保留当前配置 | {WHERE}")
+        self.assertFalse([line for line in rejected if line.startswith("配置参数")])
+
+
 if __name__ == "__main__":
     unittest.main()

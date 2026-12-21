@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 from fastapi import APIRouter, Request
-from app.api.services.health import dependency_stubs, model_paths, readiness_info, redacted_config
+from app.api.services.health import dependency_stubs, model_paths, readiness_info
 from app.bootstrap.state import get_application_state
 from app.core import errors
 from app.core.errors import AppError
+from app.core.observability.redaction import redacted_config
 
 logger = logging.getLogger("svc.health")
 router = APIRouter(prefix="/api", tags=["health"])

@@ -40,3 +40,11 @@ ORT_LOG_SEVERITY_LEVEL = 3
 # Nacos 读哪些 dataId：按顺序逐个覆盖本地 YAML，后面的覆盖前面的。
 # 开关、地址、namespace、group、账号等都是环境变量 NACOS_*（app.core.config.settings.NacosSettings）
 NACOS_DATA_ID_LIST = ["roki-ai-image-search"]
+
+# 读到配置后在日志里显示哪些参数（app.core.config.nacos）：配置段 -> 键。只列启动时最先要核对的连接信息，
+# 要多看几项就加在这里；密码、密钥加进来也只显示 ***。没填的显示为空，配置里没写的键不显示
+CONFIG_LOG_KEYS = {
+    "POSTGRES_CONFIG": ("host", "port", "user", "database"),
+    "QDRANT_CONFIG": ("url", "host", "port"),
+    "IMAGE_STORAGE_CONFIG": ("use_boto3", "endpoint_url", "bucket", "key_prefix")
+}

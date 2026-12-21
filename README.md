@@ -191,6 +191,10 @@ docker compose -f backend/docker-compose.server.yml up -d --force-recreate
 启动时 Nacos 不可用、配置为空或解析失败，只使用本地 `backend/config/param/config.yaml`（必须存在且有效）。
 之后轮询到 Nacos 恢复，predict 的配置会切过去，但连接参数（PG / Qdrant / OSS）只在启动时读，要重启才生效。
 
+启动日志里能核对这些：`Nacos 配置加载成功` 一行写明连的是哪个 Nacos（`server_addr`、`namespace`、`group`、dataId），
+随后几行 `配置参数` 列出读到的 PG、Qdrant、对象存储连接信息。Nacos 连不上时这一行是 `Nacos 不可用，使用 YAML`，后面列的是
+本地 YAML 的值。轮询到的新配置生效后会再列一遍。显示哪些参数在 `constant.py` 的 `CONFIG_LOG_KEYS` 里改，密码、密钥只显示 `***`。
+
 ## Docker 本地后台构建
 
 在 `backend` 目录用 Dockerfile 后台构建本地镜像（不阻塞当前终端）：

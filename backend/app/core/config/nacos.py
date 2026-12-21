@@ -16,6 +16,9 @@
 失败时保留当前配置，过 ``retry_interval_seconds`` 后重试。退回 YAML 之后
 也会轮询，所以 Nacos 一能连上服务就会切换过去。被 ``on_update`` 拒绝的配置
 在它变化之前不会再提交。
+
+日志：加载结果写明连的是哪个 Nacos（server_addr、namespace、group、dataId），接着列出读到的
+主要参数（constant.CONFIG_LOG_KEYS）；轮询到的新配置生效后再列一遍。都不带密码、密钥和令牌。
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ import hashlib
 import logging
 import re
 import threading
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
@@ -30,9 +34,11 @@ from typing import Any, Callable
 
 import requests
 
+from app.core.config.constant import CONFIG_LOG_KEYS
 from app.core.config.loader import load_yaml, parse_config_text, prepare_config
 from app.core.config.settings import NacosSettings
-from app.core.observability.log_helper import show_text
+from app.core.observability.log_helper import params_text, show_text
+from app.core.observability.redaction import redact_url_credentials, redacted_config
 
 logger = logging.getLogger("nacos")
 _MARKDOWN_URL = re.compile(r"\[(https?://[^\]]+)\]\([^)]+\)")
@@ -42,6 +48,36 @@ def _log(level: int, message: str, **fields: Any) -> None:
     """同一条信息写到应用日志和平台日志。"""
     logger.log(level, message)
     show_text(message, logger_level=level, **fields)
+
+
+def _joined(fields: Mapping[str, Any]) -> str:
+    return " | ".join(f"{key}={value}" for key, value in fields.items())
+
+
+def _error_text(exc: Exception) -> str:
+    """写进日志的异常说明，不带凭证：requests 的异常里有请求 URL（带着 accessToken）；YAML 的语法错误
+    会附上出错那一行的原文，可能正好是密码，所以只写行号和列号。
+    """
+    mark = getattr(exc, "problem_mark", None)
+    if mark is not None:
+        return f"{type(exc).__name__}: YAML 第 {mark.line + 1} 行第 {mark.column + 1} 列有错"
+    return redact_url_credentials(f"{type(exc).__name__}: {exc}")
+
+
+def _section_text(section: Any, keys: tuple[str, ...]) -> str:
+    """一个配置段里 keys 这几项的「key=value, key=value」；一项都没写时为「未配置」。"""
+    if section is not None and not isinstance(section, Mapping):
+        return f"格式不对，应为映射，实际是 {type(section).__name__}"
+    picked = {key: section[key] for key in keys if key in section} if section else {}
+    return params_text(redacted_config(picked)) or "未配置"
+
+
+def _log_parameters(config: Mapping[str, Any]) -> None:
+    """列出读到的主要参数（CONFIG_LOG_KEYS）：应用日志一个配置段一行，平台日志合成一条。"""
+    sections = [f"{name}: {_section_text(config.get(name), keys)}" for name, keys in CONFIG_LOG_KEYS.items()]
+    for section in sections:
+        logger.info("配置参数 | %s", section)
+    show_text(" | ".join(["配置参数", *sections]))
 
 
 class NacosConfigError(RuntimeError):
@@ -235,6 +271,15 @@ class NacosConfigProvider:
     def _polling_possible(self) -> bool:
         return bool(self.settings.enabled and self.poll_enabled)
 
+    def _location(self) -> dict[str, Any]:
+        """连的是哪个 Nacos、读的是哪里：日志的文字和平台日志的字段都用它。"""
+        return {
+            "server_addr": redact_url_credentials(self.settings.server_addr),
+            "namespace": self.settings.namespace,
+            "group": self.settings.group,
+            "data_ids": list(self.settings.data_ids),
+        }
+
     # -- 拉取 ----------------------------------------------------------------------
 
     def _client(self) -> NacosConfigClient:
@@ -273,37 +318,38 @@ class NacosConfigProvider:
             self._base = load_yaml(yaml_path)
         except Exception as exc:
             self._base, local_error = None, exc
-            _log(logging.WARNING, f"yaml不可用 path={yaml_path} | error={type(exc).__name__}: {exc}",
+            _log(logging.WARNING, f"yaml不可用 path={yaml_path} | error={_error_text(exc)}",
                  yaml_path=yaml_path)
 
-        namespace, data_ids = self.settings.namespace, list(self.settings.data_ids)
         if self.settings.enabled:
+            location = self._location()
             try:
                 snapshot = self._fetch()
             except Exception as exc:
                 _log(logging.WARNING,
-                     f"Nacos 不可用，使用 YAML namespace={namespace} | "
-                     f"error={type(exc).__name__}: {exc}",
-                     namespace=namespace, data_ids=data_ids)
+                     f"Nacos 不可用，使用 YAML | {_joined(location)} | error={_error_text(exc)}",
+                     **location)
             else:
                 with self._lock:
                     self._active = snapshot
                 _log(logging.INFO,
-                     f"Nacos 配置加载成功 | namespace={namespace} | "
-                     f"data_ids={data_ids} | yaml_base={self._base is not None}",
-                     namespace=namespace, data_ids=data_ids)
+                     f"Nacos 配置加载成功 | {_joined(location)} | yaml_base={self._base is not None}",
+                     **location)
+                _log_parameters(snapshot.config)
                 return snapshot.config, self.source_info(snapshot)
 
         if self._base is None:
             raise local_error  # type: ignore[misc]  # neither source is usable
+        config = prepare_config(self._base)
         status = "fallback" if self.settings.enabled else "disabled"
         _log(logging.INFO,
              f"YAML 配置加载成功 | path={yaml_path} | nacos_status={status}",
              yaml_path=yaml_path)
-        return prepare_config(self._base), {
+        _log_parameters(config)
+        return config, {
             "source": "yaml",
             "nacos_enabled": self.settings.enabled,
-            "nacos_namespace": namespace,
+            "nacos_namespace": self.settings.namespace,
             "nacos_polling": self._polling_possible(),
             "nacos_poll_interval_seconds": self.poll_interval_seconds,
             "nacos_status": status,
@@ -342,7 +388,7 @@ class NacosConfigProvider:
         fingerprint = candidate.fingerprint
         with self._lock:
             active, rejected = self._active, self._rejected_fingerprint
-        where = f"namespace={self.settings.namespace}"
+        where = _joined(self._location())
         if active is not None and fingerprint == active.fingerprint:
             logger.debug("Nacos 配置未变更 | %s", where)
             return
@@ -354,6 +400,7 @@ class NacosConfigProvider:
             with self._lock:
                 self._active, self._rejected_fingerprint = candidate, None
             _log(logging.INFO, f"Nacos 配置更新已应用 | {where}")
+            _log_parameters(candidate.config)
         else:
             with self._lock:
                 self._rejected_fingerprint = fingerprint
